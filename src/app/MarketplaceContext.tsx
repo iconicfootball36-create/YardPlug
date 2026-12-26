@@ -194,8 +194,10 @@ interface MarketplaceContextValue {
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => Promise<void>;
   deleteNotification: (id: string) => Promise<void>;
+  clearAllNotifications: () => Promise<void>;
   notificationPrefs: NotificationPreferences;
   updateNotificationPreferences: (patch: Partial<NotificationPreferences>) => Promise<void>;
+  resetNotificationPreferences: () => Promise<void>;
   pushCapability: PushCapability | null;
   refreshPushCapability: () => Promise<void>;
   deviceTokens: DeviceToken[];
@@ -2651,6 +2653,49 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [firebaseUser, isDemoMode, notifications, pushToast]
   );
 
+  const clearAllNotifications = useCallback(async () => {
+    const previous = notifications;
+    if (previous.length === 0) return;
+
+    const localIds = previous.filter((n) => isLocalNotificationId(n.id)).map((n) => n.id);
+    const remoteIds =
+      firebaseUser && !isDemoMode
+        ? previous.filter((n) => firestoreNotifIdsRef.current.has(n.id)).map((n) => n.id)
+        : [];
+
+    setNotifications([]);
+    if (localIds.length > 0) {
+      localIds.forEach((id) => dismissedNotifIdsRef.current.add(id));
+      writeIdList(DISMISSED_NOTIF_KEY, dismissedNotifIdsRef.current);
+    }
+
+    if (remoteIds.length > 0) {
+      remoteIds.forEach((id) => deletingNotifIdsRef.current.add(id));
+      try {
+        for (let i = 0; i < remoteIds.length; i += 450) {
+          const chunk = remoteIds.slice(i, i + 450);
+          const batch = writeBatch(db);
+          chunk.forEach((id) => batch.delete(doc(db, 'notifications', id)));
+          await batch.commit();
+        }
+        remoteIds.forEach((id) => firestoreNotifIdsRef.current.delete(id));
+      } catch (err) {
+        console.warn('Failed to clear notifications:', err);
+        setNotifications(previous);
+        pushToast(
+          'Could not clear notifications',
+          'Please check your connection and try again.',
+          'error'
+        );
+        return;
+      } finally {
+        remoteIds.forEach((id) => deletingNotifIdsRef.current.delete(id));
+      }
+    }
+
+    pushToast('Notifications cleared', 'Your Notification Centre has been reset.', 'success');
+  }, [firebaseUser, isDemoMode, notifications, pushToast]);
+
   const loadMoreNotifications = useCallback(() => {
     setNotificationsLimit((prev) => prev + 25);
   }, []);
@@ -2686,6 +2731,29 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     },
     [firebaseUser, isDemoMode, notificationPrefs, profile?.uid, pushToast]
   );
+
+  const resetNotificationPreferences = useCallback(async () => {
+    const uid = firebaseUser?.uid || profile?.uid || 'guest';
+    const defaults = createDefaultNotificationPreferences(uid);
+    setNotificationPrefs(defaults);
+    if (firebaseUser && !isDemoMode) {
+      try {
+        await setDoc(doc(db, 'notificationPreferences', firebaseUser.uid), {
+          userId: firebaseUser.uid,
+          channels: defaults.channels,
+          categories: defaults.categories,
+          quietHours: defaults.quietHours,
+          marketingEnabled: defaults.marketingEnabled,
+          abandonedCartEnabled: defaults.abandonedCartEnabled,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `notificationPreferences/${firebaseUser.uid}`);
+      }
+    }
+    await refreshPushCapability();
+    pushToast('Settings reset', 'Notification preferences restored to defaults.', 'success');
+  }, [firebaseUser, isDemoMode, profile?.uid, pushToast, refreshPushCapability]);
 
   const enablePushOnThisDevice = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
     const res = await requestPushPermissionAndGetToken();
@@ -3168,8 +3236,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     markNotificationRead,
     markAllNotificationsRead,
     deleteNotification,
+    clearAllNotifications,
     notificationPrefs,
     updateNotificationPreferences,
+    resetNotificationPreferences,
     pushCapability,
     refreshPushCapability,
     deviceTokens,

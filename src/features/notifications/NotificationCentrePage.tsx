@@ -48,10 +48,13 @@ export const NotificationCentrePage: React.FC = () => {
     markNotificationRead,
     markAllNotificationsRead,
     deleteNotification,
+    clearAllNotifications,
   } = useMarketplace();
   const isInitialLoading = !authReady || (notificationsLoading && notifications.length === 0);
   const navigate = useNavigate();
   const [filter, setFilter] = useState<NotificationFilterTab>('all');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const filtered = useMemo(
     () => notifications.filter((n) => matchesNotificationFilter(n.category, filter)),
@@ -77,7 +80,7 @@ export const NotificationCentrePage: React.FC = () => {
             · Real-time order, booking &amp; message updates
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {unreadCount > 0 && (
             <button
               type="button"
@@ -87,6 +90,42 @@ export const NotificationCentrePage: React.FC = () => {
               <CheckCheck className="w-4 h-4 text-[#2457D6]" />
               Mark all read
             </button>
+          )}
+          {notifications.length > 0 && (
+            confirmClear ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={clearing}
+                  onClick={async () => {
+                    setClearing(true);
+                    await clearAllNotifications();
+                    setClearing(false);
+                    setConfirmClear(false);
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-red-600 text-white text-xs sm:text-sm font-semibold hover:bg-red-700 disabled:opacity-60"
+                >
+                  {clearing ? 'Clearing…' : 'Confirm clear'}
+                </button>
+                <button
+                  type="button"
+                  disabled={clearing}
+                  onClick={() => setConfirmClear(false)}
+                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-600 inline-flex items-center gap-1.5 hover:text-red-600 hover:border-red-200 hover:bg-red-50/60 transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+                Clear all
+              </button>
+            )
           )}
           <Link
             to="/settings/notifications"

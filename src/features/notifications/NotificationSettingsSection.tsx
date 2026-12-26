@@ -1,5 +1,5 @@
-import React from 'react';
-import { Bell, Mail, MapPin, Moon, Smartphone, Store, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Bell, Mail, MapPin, Moon, RotateCcw, Smartphone, Store, Trash2 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { NIGERIA_LOCATIONS } from '../../utils/format';
 import { formatRelativeTime } from '../../utils/time';
@@ -40,6 +40,7 @@ export const NotificationSettingsSection: React.FC = () => {
   const {
     notificationPrefs,
     updateNotificationPreferences,
+    resetNotificationPreferences,
     deviceTokens,
     disableDeviceToken,
     removeDeviceToken,
@@ -50,6 +51,8 @@ export const NotificationSettingsSection: React.FC = () => {
     categories,
     stores,
   } = useMarketplace();
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const followedStores = stores.filter((s) => userInterests.favouriteStores.includes(s.id));
 
@@ -379,6 +382,52 @@ export const NotificationSettingsSection: React.FC = () => {
               </div>
             ))}
           </div>
+        )}
+      </div>
+
+      {/* Reset Notification Preferences */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <RotateCcw className="w-4 h-4 text-slate-600" />
+            <h2 className="text-base font-bold text-[#172C35]">Reset notification settings</h2>
+          </div>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+            Restore delivery channels, alert categories, and quiet hours back to their default YardPlug settings.
+          </p>
+        </div>
+        {confirmReset ? (
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={resetting}
+              onClick={async () => {
+                setResetting(true);
+                await resetNotificationPreferences();
+                setResetting(false);
+                setConfirmReset(false);
+              }}
+              className="min-h-[40px] px-4 rounded-xl bg-red-600 text-white text-xs sm:text-sm font-semibold hover:bg-red-700 disabled:opacity-60"
+            >
+              {resetting ? 'Resetting…' : 'Confirm reset'}
+            </button>
+            <button
+              type="button"
+              disabled={resetting}
+              onClick={() => setConfirmReset(false)}
+              className="min-h-[40px] px-4 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmReset(true)}
+            className="min-h-[40px] px-4 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-[#172C35] hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            Reset to defaults
+          </button>
         )}
       </div>
     </div>
