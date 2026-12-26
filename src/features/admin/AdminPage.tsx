@@ -1067,14 +1067,24 @@ export const AdminPage: React.FC = () => {
                               </div>
                             </div>
                             {url ? (
-                              <a
-                                href={url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="min-h-[34px] px-3 rounded-lg bg-[#2457D6] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
-                              >
-                                Open <ExternalLink className="w-3 h-3" />
-                              </a>
+                              isPdf && url.startsWith('data:') ? (
+                                <a
+                                  href={url}
+                                  download={file.name}
+                                  className="min-h-[34px] px-3 rounded-lg bg-[#2457D6] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                                >
+                                  Download <ExternalLink className="w-3 h-3" />
+                                </a>
+                              ) : (
+                                <a
+                                  href={url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[34px] px-3 rounded-lg bg-[#2457D6] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                                >
+                                  Open <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )
                             ) : (
                               <button
                                 type="button"

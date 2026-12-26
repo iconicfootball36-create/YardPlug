@@ -1,14 +1,13 @@
-import {
-  deleteObject,
-  getDownloadURL,
-  ref,
-  uploadBytesResumable,
-} from 'firebase/storage';
-import { storage } from '../lib/firebase';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { deleteObject, getDownloadURL, ref } from 'firebase/storage';
+import { db, storage } from '../lib/firebase';
 import type { VendorEvidenceFile } from '../types/marketplace';
+import { createSafeId } from '../utils/format';
 
 export const MAX_EVIDENCE_FILES = 5;
-export const MAX_EVIDENCE_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_EVIDENCE_BYTES = 5 * 1024 * 1024; // 5 MB raw input limit
+const MAX_COMPRESSED_BYTES = 280 * 1024; // Fits comfortably under Firestore rule & 1 MB doc limits
+const MAX_IMAGE_DIM = 1080;
 export const ALLOWED_EVIDENCE_TYPES = [
   'image/jpeg',
   'image/png',
@@ -29,41 +28,88 @@ export function validateEvidenceFile(file: File): string | null {
   return null;
 }
 
-function sanitizeFileName(name: string): string {
-  const cleaned = name
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .replace(/_+/g, '_')
-    .slice(0, 100);
-  return cleaned || 'evidence';
-}
-
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function getFriendlyStorageError(err: unknown): string {
-  const anyErr = err as { code?: string; message?: string; customData?: { serverResponse?: string } };
-  const code = anyErr?.code || '';
-  const serverResponse = anyErr?.customData?.serverResponse || '';
+function estimateBase64Bytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+}
 
-  if (code === 'storage/bucket-not-found' || serverResponse.includes('404') || serverResponse.includes('does not exist')) {
-    return 'Firebase Storage is not enabled yet for this project. You can submit your application without files, or enable Storage in Firebase Console.';
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not process this image file.'));
+    img.src = src;
+  });
+}
+
+async function compressImageToDataUrl(file: File): Promise<{
+  dataUrl: string;
+  contentType: string;
+  sizeBytes: number;
+}> {
+  const rawUrl = await readFileAsDataUrl(file);
+  const img = await loadImage(rawUrl);
+
+  let width = img.naturalWidth || img.width;
+  let height = img.naturalHeight || img.height;
+  if (width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
+    const ratio = Math.min(MAX_IMAGE_DIM / width, MAX_IMAGE_DIM / height);
+    width = Math.max(1, Math.round(width * ratio));
+    height = Math.max(1, Math.round(height * ratio));
   }
-  if (code === 'storage/unauthorized' || serverResponse.includes('403')) {
-    return 'Upload blocked by Storage permissions. Make sure storage.rules is deployed and you are signed in.';
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Image compression is not supported in this browser.');
   }
-  if (code === 'storage/quota-exceeded') {
-    return 'Firebase Storage quota has been reached. Try again later or continue without files.';
+
+  const attempts = [
+    { scale: 1, quality: 0.78 },
+    { scale: 0.85, quality: 0.68 },
+    { scale: 0.7, quality: 0.58 },
+    { scale: 0.55, quality: 0.48 },
+  ];
+
+  for (const attempt of attempts) {
+    const targetW = Math.max(1, Math.round(width * attempt.scale));
+    const targetH = Math.max(1, Math.round(height * attempt.scale));
+    canvas.width = targetW;
+    canvas.height = targetH;
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const dataUrl = canvas.toDataURL('image/jpeg', attempt.quality);
+    const sizeBytes = estimateBase64Bytes(dataUrl);
+    if (sizeBytes > 0 && sizeBytes <= MAX_COMPRESSED_BYTES && dataUrl.length <= 440000) {
+      return { dataUrl, contentType: 'image/jpeg', sizeBytes };
+    }
   }
-  if (code === 'storage/retry-limit-exceeded') {
-    return 'Upload timed out. Check your connection and try a smaller file.';
-  }
-  if (code === 'storage/unknown') {
-    return 'Firebase Storage could not accept this upload. Confirm Storage is enabled in Firebase Console (and CORS/rules are configured), or continue without files since portfolio uploads are optional.';
-  }
-  return anyErr?.message || 'Upload failed. You can continue and submit your application without files.';
+
+  throw new Error('This image is too large even after compression. Try a smaller photo or screenshot.');
+}
+
+function parseFirestoreEvidencePath(path: string): { applicationId: string; evidenceId: string } | null {
+  if (!path.startsWith('firestore-evidence/')) return null;
+  const parts = path.split('/');
+  if (parts.length !== 3 || !parts[1] || !parts[2]) return null;
+  return { applicationId: parts[1], evidenceId: parts[2] };
 }
 
 export async function uploadVendorEvidence(params: {
@@ -77,64 +123,88 @@ export async function uploadVendorEvidence(params: {
     throw new Error(validationError);
   }
 
-  const safeName = sanitizeFileName(params.file.name);
-  const objectName = `${Date.now()}_${safeName}`;
-  const path = `vendor-evidence/${params.userId}/${params.applicationId}/${objectName}`;
-  const storageRef = ref(storage, path);
+  params.onProgress?.(15);
 
-  await new Promise<void>((resolve, reject) => {
-    const task = uploadBytesResumable(storageRef, params.file, {
-      contentType: params.file.type,
-      customMetadata: {
-        ownerUid: params.userId,
-        applicationId: params.applicationId,
-        originalName: safeName,
-      },
-    });
+  let dataUrl: string;
+  let contentType: string;
+  let sizeBytes: number;
 
-    task.on(
-      'state_changed',
-      (snapshot) => {
-        const percent = snapshot.totalBytes
-          ? Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)
-          : 0;
-        params.onProgress?.(percent);
-      },
-      (err) => {
-        console.error('Firebase Storage upload error:', {
-          code: err.code,
-          message: err.message,
-          serverResponse: err.customData?.serverResponse,
-        });
-        reject(new Error(getFriendlyStorageError(err)));
-      },
-      () => resolve()
-    );
+  if (params.file.type === 'application/pdf') {
+    if (params.file.size > MAX_COMPRESSED_BYTES) {
+      throw new Error(
+        'PDFs must be 280 KB or smaller on the free plan. For larger portfolios, upload JPG/PNG screenshots instead.'
+      );
+    }
+    dataUrl = await readFileAsDataUrl(params.file);
+    contentType = 'application/pdf';
+    sizeBytes = estimateBase64Bytes(dataUrl);
+  } else {
+    const compressed = await compressImageToDataUrl(params.file);
+    dataUrl = compressed.dataUrl;
+    contentType = compressed.contentType;
+    sizeBytes = compressed.sizeBytes;
+  }
+
+  if (sizeBytes <= 0 || sizeBytes > 300000 || dataUrl.length > 450000) {
+    throw new Error('Processed file exceeds the free-tier upload limit (280 KB).');
+  }
+
+  params.onProgress?.(65);
+
+  const evidenceId = createSafeId('ev');
+  await setDoc(doc(db, 'vendorApplications', params.applicationId, 'evidence', evidenceId), {
+    id: evidenceId,
+    ownerUid: params.userId,
+    name: params.file.name.slice(0, 160),
+    contentType,
+    sizeBytes,
+    dataUrl,
+    createdAt: serverTimestamp(),
   });
+
+  params.onProgress?.(100);
 
   return {
     name: params.file.name.slice(0, 160),
-    path,
-    contentType: params.file.type,
-    sizeBytes: params.file.size,
+    path: `firestore-evidence/${params.applicationId}/${evidenceId}`,
+    contentType,
+    sizeBytes,
     uploadedAt: new Date().toISOString(),
   };
 }
 
 export async function getProtectedEvidenceUrl(storagePath: string): Promise<string> {
-  if (!storagePath.startsWith('vendor-evidence/')) {
-    throw new Error('Invalid evidence path.');
+  const parsed = parseFirestoreEvidencePath(storagePath);
+  if (parsed) {
+    const snap = await getDoc(
+      doc(db, 'vendorApplications', parsed.applicationId, 'evidence', parsed.evidenceId)
+    );
+    if (!snap.exists()) {
+      throw new Error('Evidence file not found.');
+    }
+    const dataUrl = snap.data()?.dataUrl;
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
+      throw new Error('Evidence file data is unavailable.');
+    }
+    return dataUrl;
   }
-  try {
-    return await getDownloadURL(ref(storage, storagePath));
-  } catch (err) {
-    throw new Error(getFriendlyStorageError(err));
+  if (storagePath.startsWith('vendor-evidence/')) {
+    return getDownloadURL(ref(storage, storagePath));
   }
+  throw new Error('Invalid evidence path.');
 }
 
 export async function deleteVendorEvidence(storagePath: string): Promise<void> {
-  if (!storagePath.startsWith('vendor-evidence/')) {
-    throw new Error('Invalid evidence path.');
+  const parsed = parseFirestoreEvidencePath(storagePath);
+  if (parsed) {
+    await deleteDoc(
+      doc(db, 'vendorApplications', parsed.applicationId, 'evidence', parsed.evidenceId)
+    );
+    return;
   }
-  await deleteObject(ref(storage, storagePath));
+  if (storagePath.startsWith('vendor-evidence/')) {
+    await deleteObject(ref(storage, storagePath));
+    return;
+  }
+  throw new Error('Invalid evidence path.');
 }

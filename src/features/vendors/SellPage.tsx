@@ -1050,7 +1050,7 @@ export const SellPage: React.FC = () => {
                   Tap to upload photos or portfolio PDF
                 </p>
                 <p className="text-xs text-slate-500 mt-1">
-                  JPG, PNG, WebP, or PDF · Max 5 MB each · Up to {MAX_EVIDENCE_FILES} files
+                  JPG, PNG, WebP (auto-compressed) or PDF (max 280 KB) · Up to {MAX_EVIDENCE_FILES} files
                 </p>
                 <input
                   type="file"

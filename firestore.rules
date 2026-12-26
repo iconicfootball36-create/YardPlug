@@ -91,10 +91,23 @@ service cloud.firestore {
         item.keys().hasOnly(['name', 'path', 'contentType', 'sizeBytes', 'uploadedAt']) &&
         isNonEmptyStr(item.name, 1, 160) &&
         isNonEmptyStr(item.path, 16, 400) &&
-        item.path.matches('^vendor-evidence/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_\\-]+/.+$') &&
+        item.path.matches('^(vendor-evidence/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_\\-]+/.+|firestore-evidence/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_\\-]+)$') &&
         item.contentType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] &&
         item.sizeBytes is int && item.sizeBytes > 0 && item.sizeBytes <= 5242880 &&
         isNonEmptyStr(item.uploadedAt, 10, 64);
+    }
+
+    function isValidVendorEvidenceDoc(data, evidenceId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'name', 'contentType', 'sizeBytes', 'dataUrl', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'name', 'contentType', 'sizeBytes', 'dataUrl', 'createdAt']) &&
+        data.id == evidenceId &&
+        isValidId(data.ownerUid) &&
+        isNonEmptyStr(data.name, 1, 160) &&
+        data.contentType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] &&
+        data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 300000 &&
+        data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 450000 &&
+        data.dataUrl.matches('^data:(image/(jpeg|png|webp)|application/pdf);base64,.+$') &&
+        data.createdAt is timestamp;
     }
 
     function isValidEvidenceList(data) {
@@ -534,6 +547,20 @@ service cloud.firestore {
           incoming().authorUid == request.auth.uid &&
           incoming().createdAt == request.time;
         allow update, delete: if isValidId(applicationId) && isValidId(noteId) && isAdmin();
+      }
+
+      // Protected vendor evidence files stored in Firestore (zero-cost Spark plan compatible; owner & admin only)
+      match /evidence/{evidenceId} {
+        allow get: if isSignedIn() && isValidId(applicationId) && isValidId(evidenceId) && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() && isValidId(applicationId) && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow create: if isSignedIn() &&
+          isValidId(applicationId) &&
+          isValidId(evidenceId) &&
+          isValidVendorEvidenceDoc(incoming(), evidenceId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(applicationId) && isValidId(evidenceId) && (existing().ownerUid == request.auth.uid || isAdmin());
       }
     }
 

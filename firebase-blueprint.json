@@ -78,6 +78,21 @@
       },
       "required": ["id", "authorUid", "text", "createdAt"]
     },
+    "VendorEvidenceBlob": {
+      "title": "VendorEvidenceBlob",
+      "description": "Protected compressed portfolio/evidence file stored for manual review (owner/admin only)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "contentType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"] },
+        "sizeBytes": { "type": "integer" },
+        "dataUrl": { "type": "string", "maxLength": 450000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "name", "contentType", "sizeBytes", "dataUrl", "createdAt"]
+    },
     "Store": {
       "title": "Store",
       "description": "Approved vendor storefront",
@@ -495,6 +510,7 @@
     "/admins/{adminId}": { "schema": { "$ref": "#/entities/AdminMarker" }, "description": "Admin role grants (read-only)" },
     "/vendorApplications/{applicationId}": { "schema": { "$ref": "#/entities/VendorApplication" }, "description": "Vendor onboarding applications" },
     "/vendorApplications/{applicationId}/adminNotes/{noteId}": { "schema": { "$ref": "#/entities/VendorInternalNote" }, "description": "Private admin-only internal review notes" },
+    "/vendorApplications/{applicationId}/evidence/{evidenceId}": { "schema": { "$ref": "#/entities/VendorEvidenceBlob" }, "description": "Private compressed vendor evidence files (owner/admin only)" },
     "/stores/{storeId}": { "schema": { "$ref": "#/entities/Store" }, "description": "Public approved vendor storefronts" },
     "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Marketplace category definitions" },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Public product listings" },
