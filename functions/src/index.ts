@@ -1,0 +1,917 @@
+/**
+ * YardPlug Cloud Functions v2 — Notification & User Engagement Engine
+ *
+ * Deploy separately from the Vite frontend after configuring Firebase CLI:
+ *   cd functions && npm install && npm run build && firebase deploy --only functions
+ *
+ * Optional email environment secrets (configure via `firebase functions:secrets:set`):
+ *   - EMAIL_API_KEY   (e.g. Resend API key)
+ *   - EMAIL_FROM      (e.g. "YardPlug <notifications@yardplug.ng>")
+ */
+import * as crypto from 'crypto';
+import * as admin from 'firebase-admin';
+import { onDocumentCreated, onDocumentWritten, onDocumentUpdated } from 'firebase-functions/v2/firestore';
+import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { logger } from 'firebase-functions/v2';
+
+admin.initializeApp();
+const db = admin.firestore();
+const messaging = admin.messaging();
+
+type NotificationCategory = 'orders' | 'bookings' | 'messages' | 'updates' | 'promotions';
+
+interface QuietHours {
+  enabled: boolean;
+  startHour: number; // 0-23 (WAT / UTC+1)
+  endHour: number; // 0-23
+}
+
+interface NotificationPreferenceDoc {
+  userId: string;
+  channels: { inApp: boolean; push: boolean; email: boolean };
+  categories: {
+    orders: boolean;
+    bookings: boolean;
+    messages: boolean;
+    updates: boolean;
+    promotions: boolean;
+  };
+  quietHours: QuietHours;
+  marketingEnabled: boolean;
+  abandonedCartEnabled: boolean;
+}
+
+const DEFAULT_PREFS: NotificationPreferenceDoc = {
+  userId: '',
+  channels: { inApp: true, push: true, email: false },
+  categories: {
+    orders: true,
+    bookings: true,
+    messages: true,
+    updates: true,
+    promotions: true,
+  },
+  quietHours: { enabled: false, startHour: 22, endHour: 7 },
+  marketingEnabled: true,
+  abandonedCartEnabled: true,
+};
+
+function makeSafeId(prefix: string, seed: string): string {
+  const hash = crypto.createHash('sha256').update(seed).digest('hex').slice(0, 28);
+  return `${prefix}_${hash}`;
+}
+
+function getWatHour(date: Date = new Date()): number {
+  return (date.getUTCHours() + 1) % 24;
+}
+
+function isWithinQuietHours(qh: QuietHours | undefined, now: Date = new Date()): boolean {
+  if (!qh?.enabled) return false;
+  const hour = getWatHour(now);
+  if (qh.startHour === qh.endHour) return false;
+  if (qh.startHour < qh.endHour) {
+    return hour >= qh.startHour && hour < qh.endHour;
+  }
+  return hour >= qh.startHour || hour < qh.endHour;
+}
+
+async function getUserPrefs(userId: string): Promise<NotificationPreferenceDoc> {
+  const snap = await db.collection('notificationPreferences').doc(userId).get();
+  if (!snap.exists) {
+    return { ...DEFAULT_PREFS, userId };
+  }
+  const data = snap.data() as Partial<NotificationPreferenceDoc>;
+  return {
+    userId,
+    channels: { ...DEFAULT_PREFS.channels, ...(data.channels || {}) },
+    categories: { ...DEFAULT_PREFS.categories, ...(data.categories || {}) },
+    quietHours: { ...DEFAULT_PREFS.quietHours, ...(data.quietHours || {}) },
+    marketingEnabled: data.marketingEnabled ?? DEFAULT_PREFS.marketingEnabled,
+    abandonedCartEnabled: data.abandonedCartEnabled ?? DEFAULT_PREFS.abandonedCartEnabled,
+  };
+}
+
+async function writeDeliveryLog(params: {
+  notificationId: string;
+  userId: string;
+  channel: 'in_app' | 'push' | 'email';
+  status: 'queued' | 'sent' | 'skipped' | 'failed';
+  providerResponse?: string;
+}): Promise<void> {
+  const logRef = db.collection('notificationDeliveryLogs').doc();
+  await logRef.set({
+    id: logRef.id,
+    notificationId: params.notificationId,
+    userId: params.userId,
+    channel: params.channel,
+    status: params.status,
+    providerResponse: (params.providerResponse || '').slice(0, 300),
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+}
+
+async function deliverOptionalEmail(params: {
+  notificationId: string;
+  userId: string;
+  title: string;
+  body: string;
+  actionUrl?: string;
+}): Promise<void> {
+  const apiKey = process.env.EMAIL_API_KEY;
+  const from = process.env.EMAIL_FROM || 'YardPlug <notifications@yardplug.ng>';
+  if (!apiKey) {
+    await writeDeliveryLog({
+      notificationId: params.notificationId,
+      userId: params.userId,
+      channel: 'email',
+      status: 'skipped',
+      providerResponse: 'EMAIL_API_KEY not configured',
+    });
+    return;
+  }
+  const userSnap = await db.collection('users').doc(params.userId).get();
+  const toEmail = userSnap.data()?.email as string | undefined;
+  if (!toEmail) {
+    await writeDeliveryLog({
+      notificationId: params.notificationId,
+      userId: params.userId,
+      channel: 'email',
+      status: 'skipped',
+      providerResponse: 'User has no email address',
+    });
+    return;
+  }
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [toEmail],
+        subject: params.title,
+        text: params.actionUrl ? `${params.body}\n\nOpen in YardPlug: ${params.actionUrl}` : params.body,
+      }),
+    });
+    await writeDeliveryLog({
+      notificationId: params.notificationId,
+      userId: params.userId,
+      channel: 'email',
+      status: res.ok ? 'sent' : 'failed',
+      providerResponse: `HTTP ${res.status}`,
+    });
+  } catch (err) {
+    await writeDeliveryLog({
+      notificationId: params.notificationId,
+      userId: params.userId,
+      channel: 'email',
+      status: 'failed',
+      providerResponse: err instanceof Error ? err.message : 'Email send error',
+    });
+  }
+}
+
+async function deliverFcmToUser(params: {
+  notificationId: string;
+  userId: string;
+  title: string;
+  body: string;
+  actionUrl?: string;
+  type: string;
+  category: NotificationCategory;
+}): Promise<void> {
+  const tokenSnap = await db
+    .collection('deviceTokens')
+    .where('userId', '==', params.userId)
+    .where('isActive', '==', true)
+    .get();
+
+  if (tokenSnap.empty) {
+    await writeDeliveryLog({
+      notificationId: params.notificationId,
+      userId: params.userId,
+      channel: 'push',
+      status: 'skipped',
+      providerResponse: 'No active device tokens',
+    });
+    return;
+  }
+
+  const tokens = tokenSnap.docs.map((d) => String(d.data().token));
+  const response = await messaging.sendEachForMulticast({
+    tokens,
+    notification: {
+      title: params.title,
+      body: params.body,
+    },
+    data: {
+      notificationId: params.notificationId,
+      type: params.type,
+      category: params.category,
+      actionUrl: params.actionUrl || '/notifications',
+    },
+    webpush: {
+      fcmOptions: {
+        link: params.actionUrl || '/notifications',
+      },
+    },
+  });
+
+  const staleUpdates: Promise<unknown>[] = [];
+  response.responses.forEach((resp, idx) => {
+    const docSnap = tokenSnap.docs[idx];
+    if (resp.error) {
+      const code = resp.error.code;
+      if (
+        code === 'messaging/registration-token-not-registered' ||
+        code === 'messaging/invalid-registration-token'
+      ) {
+        staleUpdates.push(
+          docSnap.ref.update({
+            isActive: false,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          })
+        );
+      }
+    }
+  });
+  await Promise.all(staleUpdates);
+
+  await writeDeliveryLog({
+    notificationId: params.notificationId,
+    userId: params.userId,
+    channel: 'push',
+    status: response.successCount > 0 ? 'sent' : 'failed',
+    providerResponse: `success=${response.successCount}, failure=${response.failureCount}`,
+  });
+}
+
+async function createIdempotentNotification(params: {
+  userId: string;
+  type: string;
+  category: NotificationCategory;
+  title: string;
+  body: string;
+  actionUrl?: string;
+  sourceEventId: string;
+  isMarketing?: boolean;
+  bypassQuietHours?: boolean;
+  sendEmail?: boolean;
+}): Promise<string | null> {
+  if (!params.userId || params.userId === 'guest' || params.userId === 'guest_buyer') {
+    return null;
+  }
+  const prefs = await getUserPrefs(params.userId);
+  if (params.isMarketing && !prefs.marketingEnabled) {
+    return null;
+  }
+  if (!prefs.categories[params.category]) {
+    return null;
+  }
+
+  const notifId = makeSafeId('notif', `${params.userId}:${params.sourceEventId}`);
+  const ref = db.collection('notifications').doc(notifId);
+  const existing = await ref.get();
+  if (existing.exists) {
+    return notifId; // Idempotent: do not duplicate
+  }
+
+  const expiresAt = admin.firestore.Timestamp.fromMillis(Date.now() + 90 * 24 * 60 * 60 * 1000);
+  await ref.set({
+    id: notifId,
+    userId: params.userId,
+    type: params.type,
+    category: params.category,
+    title: params.title.slice(0, 120),
+    body: params.body.slice(0, 300),
+    actionUrl: (params.actionUrl || '/notifications').slice(0, 240),
+    sourceEventId: params.sourceEventId.slice(0, 160),
+    read: false,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    expiresAt,
+  });
+
+  await writeDeliveryLog({
+    notificationId: notifId,
+    userId: params.userId,
+    channel: 'in_app',
+    status: prefs.channels.inApp ? 'sent' : 'skipped',
+    providerResponse: prefs.channels.inApp ? 'Stored in notifications collection' : 'Disabled in preferences',
+  });
+
+  const quietNow = !params.bypassQuietHours && isWithinQuietHours(prefs.quietHours);
+  if (prefs.channels.push && !quietNow) {
+    await deliverFcmToUser({
+      notificationId: notifId,
+      userId: params.userId,
+      title: params.title,
+      body: params.body,
+      actionUrl: params.actionUrl,
+      type: params.type,
+      category: params.category,
+    });
+  } else {
+    await writeDeliveryLog({
+      notificationId: notifId,
+      userId: params.userId,
+      channel: 'push',
+      status: 'skipped',
+      providerResponse: quietNow ? 'Deferred/skipped due to quiet hours' : 'Push disabled by user',
+    });
+  }
+
+  if (params.sendEmail && prefs.channels.email && !quietNow) {
+    await deliverOptionalEmail({
+      notificationId: notifId,
+      userId: params.userId,
+      title: params.title,
+      body: params.body,
+      actionUrl: params.actionUrl,
+    });
+  }
+
+  return notifId;
+}
+
+async function cancelPendingJobs(userId: string, typePrefix: string, referenceId?: string): Promise<void> {
+  let q = db
+    .collection('notificationJobs')
+    .where('userId', '==', userId)
+    .where('status', '==', 'pending');
+  if (referenceId) {
+    q = q.where('referenceId', '==', referenceId);
+  }
+  const snap = await q.get();
+  const batch = db.batch();
+  let count = 0;
+  for (const docSnap of snap.docs) {
+    const t = String(docSnap.data().type || '');
+    if (t.startsWith(typePrefix)) {
+      batch.update(docSnap.ref, { status: 'cancelled' });
+      count++;
+    }
+  }
+  if (count > 0) await batch.commit();
+}
+
+// ---- 1. Orders Trigger ----
+export const onOrderWritten = onDocumentWritten('orders/{orderId}', async (event) => {
+  const after = event.data?.after.data();
+  const before = event.data?.before.data();
+  if (!after) return;
+
+  const orderId = event.params.orderId;
+  const shortId = orderId.slice(-6).toUpperCase();
+
+  // New order created
+  if (!before) {
+    await cancelPendingJobs(after.buyerUid, 'abandoned_cart');
+    await createIdempotentNotification({
+      userId: after.vendorUid,
+      type: 'new_order_received',
+      category: 'orders',
+      title: `New order #${shortId}`,
+      body: `${after.customerName} placed an order (${after.itemsCount} item${after.itemsCount === 1 ? '' : 's'}) at ${after.storeName}.`,
+      actionUrl: '/sell',
+      sourceEventId: `order_created_${orderId}`,
+      bypassQuietHours: true,
+      sendEmail: true,
+    });
+    return;
+  }
+
+  // Trusted payment verification ONLY when paymentStatus transitions to 'verified'
+  if (before.paymentStatus !== 'verified' && after.paymentStatus === 'verified') {
+    await createIdempotentNotification({
+      userId: after.buyerUid,
+      type: 'payment_verified',
+      category: 'orders',
+      title: `Payment verified for #${shortId}`,
+      body: `Your payment to ${after.storeName} has been confirmed.`,
+      actionUrl: '/orders',
+      sourceEventId: `order_paid_${orderId}`,
+      bypassQuietHours: true,
+      sendEmail: true,
+    });
+    await createIdempotentNotification({
+      userId: after.vendorUid,
+      type: 'payment_verified_seller',
+      category: 'orders',
+      title: `Payment confirmed for #${shortId}`,
+      body: `Buyer payment for ${after.customerName} is verified. You can prepare the order.`,
+      actionUrl: '/sell',
+      sourceEventId: `order_paid_seller_${orderId}`,
+      bypassQuietHours: true,
+    });
+  }
+
+  // Status transitions
+  if (before.status !== after.status) {
+    const labels: Record<string, { title: string; body: string }> = {
+      accepted: {
+        title: `Order #${shortId} accepted`,
+        body: `${after.storeName} accepted your order and will prepare it soon.`,
+      },
+      preparing: {
+        title: `Order #${shortId} is being prepared`,
+        body: `${after.storeName} is packing your items.`,
+      },
+      ready: {
+        title: `Order #${shortId} is ready for pickup`,
+        body: `Head to ${after.storeName} to pick up your order.`,
+      },
+      dispatched: {
+        title: `Order #${shortId} has been dispatched`,
+        body: `Your order from ${after.storeName} is on its way.`,
+      },
+      completed: {
+        title: `Order #${shortId} delivered`,
+        body: `Thanks for shopping with ${after.storeName}. Leave a review when ready.`,
+      },
+      cancelled: {
+        title: `Order #${shortId} cancelled`,
+        body: `Order #${shortId} from ${after.storeName} was cancelled.`,
+      },
+      rejected: {
+        title: `Order #${shortId} could not be accepted`,
+        body: `${after.storeName} declined order #${shortId}.`,
+      },
+    };
+    const copy = labels[after.status];
+    if (copy) {
+      await createIdempotentNotification({
+        userId: after.buyerUid,
+        type: `order_${after.status}`,
+        category: 'orders',
+        title: copy.title,
+        body: copy.body,
+        actionUrl: '/orders',
+        sourceEventId: `order_status_${orderId}_${after.status}`,
+        bypassQuietHours: true,
+        sendEmail: ['accepted', 'dispatched', 'cancelled', 'rejected'].includes(after.status),
+      });
+    }
+    if (after.status === 'cancelled') {
+      await createIdempotentNotification({
+        userId: after.vendorUid,
+        type: 'order_cancelled_seller',
+        category: 'orders',
+        title: `Buyer cancelled #${shortId}`,
+        body: `${after.customerName} cancelled order #${shortId}.`,
+        actionUrl: '/sell',
+        sourceEventId: `order_cancelled_seller_${orderId}`,
+        bypassQuietHours: true,
+      });
+    }
+  }
+});
+
+// ---- 2. Bookings Trigger ----
+export const onBookingWritten = onDocumentWritten('bookings/{bookingId}', async (event) => {
+  const after = event.data?.after.data();
+  const before = event.data?.before.data();
+  if (!after) return;
+
+  const bookingId = event.params.bookingId;
+
+  if (!before) {
+    await createIdempotentNotification({
+      userId: after.vendorUid,
+      type: 'new_booking_request',
+      category: 'bookings',
+      title: 'New booking request',
+      body: `${after.customerName} requested ${after.serviceTitle} (${after.appointmentSlot}).`,
+      actionUrl: '/sell',
+      sourceEventId: `booking_created_${bookingId}`,
+      bypassQuietHours: true,
+      sendEmail: true,
+    });
+    return;
+  }
+
+  if (before.status !== after.status) {
+    if (after.status === 'cancelled' || after.status === 'rejected') {
+      await cancelPendingJobs(after.buyerUid, 'booking_reminder', bookingId);
+    }
+    if (after.status === 'confirmed') {
+      // Schedule 24h & 1h reminder jobs if appointmentSlot parses as a future ISO date
+      const parsedMs = Date.parse(after.appointmentSlot);
+      if (!Number.isNaN(parsedMs)) {
+        const offsets: Array<{ label: string; ms: number }> = [
+          { label: 'booking_reminder_24h', ms: 24 * 60 * 60 * 1000 },
+          { label: 'booking_reminder_1h', ms: 60 * 60 * 1000 },
+        ];
+        for (const offset of offsets) {
+          const targetMs = parsedMs - offset.ms;
+          if (targetMs > Date.now()) {
+            const jobId = makeSafeId('job', `${bookingId}:${offset.label}`);
+            await db.collection('notificationJobs').doc(jobId).set({
+              id: jobId,
+              userId: after.buyerUid,
+              type: offset.label,
+              referenceId: bookingId,
+              scheduledAt: admin.firestore.Timestamp.fromMillis(targetMs),
+              status: 'pending',
+              attempts: 0,
+              createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+          }
+        }
+      }
+    }
+
+    const msgMap: Record<string, string> = {
+      confirmed: `${after.providerName} confirmed your ${after.serviceTitle} booking for ${after.appointmentSlot}.`,
+      rescheduled: `${after.providerName} rescheduled ${after.serviceTitle}. Check your updated slot.`,
+      completed: `${after.serviceTitle} with ${after.providerName} is complete. Leave a review!`,
+      cancelled: `Your booking for ${after.serviceTitle} was cancelled.`,
+      rejected: `${after.providerName} could not accept your ${after.serviceTitle} request.`,
+    };
+    if (msgMap[after.status]) {
+      await createIdempotentNotification({
+        userId: after.buyerUid,
+        type: `booking_${after.status}`,
+        category: 'bookings',
+        title: `Booking ${after.status}`,
+        body: msgMap[after.status],
+        actionUrl: '/bookings',
+        sourceEventId: `booking_status_${bookingId}_${after.status}`,
+        bypassQuietHours: true,
+        sendEmail: ['confirmed', 'rescheduled', 'cancelled', 'rejected'].includes(after.status),
+      });
+    }
+  }
+});
+
+// ---- 3. Abandoned Cart Snapshots Trigger ----
+export const onCartWritten = onDocumentWritten('carts/{userId}', async (event) => {
+  const after = event.data?.after.data();
+  const userId = event.params.userId;
+
+  if (!after || after.status === 'cleared' || after.status === 'completed' || after.itemsCount <= 0) {
+    await cancelPendingJobs(userId, 'abandoned_cart');
+    return;
+  }
+
+  const prefs = await getUserPrefs(userId);
+  if (!prefs.abandonedCartEnabled || !prefs.marketingEnabled) {
+    await cancelPendingJobs(userId, 'abandoned_cart');
+    return;
+  }
+
+  await cancelPendingJobs(userId, 'abandoned_cart');
+  const delays = [
+    { type: 'abandoned_cart_1h', ms: 60 * 60 * 1000 },
+    { type: 'abandoned_cart_24h', ms: 24 * 60 * 60 * 1000 },
+    { type: 'abandoned_cart_72h', ms: 72 * 60 * 60 * 1000 },
+  ];
+  const now = Date.now();
+  const batch = db.batch();
+  for (const d of delays) {
+    const jobId = makeSafeId('job', `${userId}:${d.type}:${now}`);
+    batch.set(db.collection('notificationJobs').doc(jobId), {
+      id: jobId,
+      userId,
+      type: d.type,
+      referenceId: after.storeId || userId,
+      scheduledAt: admin.firestore.Timestamp.fromMillis(now + d.ms),
+      status: 'pending',
+      attempts: 0,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  }
+  await batch.commit();
+});
+
+// ---- 4. Buyer <-> Seller Messages Trigger ----
+export const onMessageCreated = onDocumentCreated(
+  'conversations/{conversationId}/messages/{messageId}',
+  async (event) => {
+    const msg = event.data?.data();
+    if (!msg) return;
+    const { conversationId, messageId } = event.params;
+
+    const convSnap = await db.collection('conversations').doc(conversationId).get();
+    if (!convSnap.exists) return;
+    const conv = convSnap.data()!;
+
+    // Verify sender membership
+    if (msg.senderUid !== conv.buyerUid && msg.senderUid !== conv.vendorUid) {
+      logger.warn('Ignoring message from non-member', { conversationId, messageId, senderUid: msg.senderUid });
+      return;
+    }
+
+    const recipientUid = msg.senderUid === conv.buyerUid ? conv.vendorUid : conv.buyerUid;
+    // 2-minute throttle window per conversation to avoid alert spam
+    const windowBucket = Math.floor(Date.now() / (2 * 60 * 1000));
+    await createIdempotentNotification({
+      userId: recipientUid,
+      type: 'new_message',
+      category: 'messages',
+      title: `Message from ${msg.senderName}`,
+      body: String(msg.text || '').slice(0, 140),
+      actionUrl: `/messages/${conversationId}`,
+      sourceEventId: `msg_${conversationId}_${windowBucket}_${recipientUid}`,
+    });
+  }
+);
+
+// ---- 5. Followed Stores & Favourite Category Alerts ----
+export const onProductCreated = onDocumentCreated('products/{productId}', async (event) => {
+  const product = event.data?.data();
+  if (!product || product.status !== 'active') return;
+  const productId = event.params.productId;
+
+  const [storeFollowers, catFollowers] = await Promise.all([
+    db.collection('userInterests').where('favouriteStores', 'array-contains', product.storeId).limit(200).get(),
+    db.collection('userInterests').where('favouriteProductCategories', 'array-contains', product.category).limit(200).get(),
+  ]);
+
+  const targetUids = new Set<string>();
+  storeFollowers.docs.forEach((d) => targetUids.add(d.id));
+  catFollowers.docs.forEach((d) => targetUids.add(d.id));
+  targetUids.delete(product.ownerUid);
+
+  const tasks: Promise<unknown>[] = [];
+  for (const uid of targetUids) {
+    tasks.push(
+      createIdempotentNotification({
+        userId: uid,
+        type: 'new_product_alert',
+        category: 'updates',
+        title: `New from ${product.vendorName}`,
+        body: `${product.title} is now available in ${product.location}.`,
+        actionUrl: `/products/${productId}`,
+        sourceEventId: `new_prod_${productId}`,
+        isMarketing: true,
+      })
+    );
+  }
+  await Promise.all(tasks);
+});
+
+export const onServiceCreated = onDocumentCreated('services/{serviceId}', async (event) => {
+  const service = event.data?.data();
+  if (!service || service.status !== 'active') return;
+  const serviceId = event.params.serviceId;
+
+  const [storeFollowers, catFollowers] = await Promise.all([
+    db.collection('userInterests').where('favouriteStores', 'array-contains', service.storeId).limit(200).get(),
+    db.collection('userInterests').where('favouriteServiceCategories', 'array-contains', service.category).limit(200).get(),
+  ]);
+
+  const targetUids = new Set<string>();
+  storeFollowers.docs.forEach((d) => targetUids.add(d.id));
+  catFollowers.docs.forEach((d) => targetUids.add(d.id));
+  targetUids.delete(service.ownerUid);
+
+  await Promise.all(
+    Array.from(targetUids).map((uid) =>
+      createIdempotentNotification({
+        userId: uid,
+        type: 'new_service_alert',
+        category: 'updates',
+        title: `New service from ${service.providerName}`,
+        body: `${service.title} is now open for booking in ${service.location}.`,
+        actionUrl: `/services/${serviceId}`,
+        sourceEventId: `new_srv_${serviceId}`,
+        isMarketing: true,
+      })
+    )
+  );
+});
+
+// ---- 6. Wishlist Price Drop & Stock Alerts ----
+export const onProductUpdated = onDocumentUpdated('products/{productId}', async (event) => {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  if (!before || !after) return;
+  const productId = event.params.productId;
+
+  const priceDroppedMeaningfully =
+    after.priceKobo < before.priceKobo &&
+    (before.priceKobo - after.priceKobo) / Math.max(1, before.priceKobo) >= 0.05;
+  const backInStock = before.stock === 0 && after.stock > 0;
+  const outOfStock = before.stock > 0 && after.stock === 0;
+
+  if (!priceDroppedMeaningfully && !backInStock && !outOfStock) return;
+
+  const watchers = await db
+    .collection('userInterests')
+    .where('wishlistProductIds', 'array-contains', productId)
+    .limit(200)
+    .get();
+
+  const alertType = priceDroppedMeaningfully
+    ? 'wishlist_price_drop'
+    : backInStock
+      ? 'wishlist_back_in_stock'
+      : 'wishlist_unavailable';
+
+  const title = priceDroppedMeaningfully
+    ? `Price drop on ${after.title}`
+    : backInStock
+      ? `${after.title} is back in stock`
+      : `${after.title} is temporarily unavailable`;
+
+  const body = priceDroppedMeaningfully
+    ? `Now ₦${Math.round(after.priceKobo / 100).toLocaleString()} (was ₦${Math.round(before.priceKobo / 100).toLocaleString()}).`
+    : backInStock
+      ? `Grab it now from ${after.vendorName} while stock lasts.`
+      : `${after.vendorName} is currently sold out of this saved item.`;
+
+  await Promise.all(
+    watchers.docs.map((d) =>
+      createIdempotentNotification({
+        userId: d.id,
+        type: alertType,
+        category: 'updates',
+        title,
+        body,
+        actionUrl: `/products/${productId}`,
+        sourceEventId: `${alertType}_${productId}_${after.priceKobo}_${after.stock}`,
+      })
+    )
+  );
+});
+
+// ---- 7. YardPlug Promote Campaign Notifications ----
+export const onPromotionWritten = onDocumentWritten('promotions/{promotionId}', async (event) => {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  if (!after) return;
+  const promoId = event.params.promotionId;
+
+  if (!before) {
+    await createIdempotentNotification({
+      userId: after.vendorUid,
+      type: 'promo_submitted',
+      category: 'promotions',
+      title: 'Promotion submitted for review',
+      body: `Your YardPlug Promote request for "${after.listingTitle}" is pending approval.`,
+      actionUrl: '/sell',
+      sourceEventId: `promo_submitted_${promoId}`,
+    });
+    return;
+  }
+
+  if (before.status !== after.status) {
+    const copy: Record<string, { title: string; body: string }> = {
+      approved: {
+        title: 'Promotion approved',
+        body: `"${after.listingTitle}" has been approved for YardPlug Promote.`,
+      },
+      rejected: {
+        title: 'Promotion rejected',
+        body: after.rejectionReason
+          ? `"${after.listingTitle}" was declined: ${after.rejectionReason}`
+          : `"${after.listingTitle}" was declined. Review campaign guidelines and resubmit.`,
+      },
+      active: {
+        title: 'Promotion is now live',
+        body: `Your campaign for "${after.listingTitle}" is actively running.`,
+      },
+      ended: {
+        title: 'Promotion ended',
+        body: `Your campaign for "${after.listingTitle}" has finished.`,
+      },
+    };
+    if (copy[after.status]) {
+      await createIdempotentNotification({
+        userId: after.vendorUid,
+        type: `promo_${after.status}`,
+        category: 'promotions',
+        title: copy[after.status].title,
+        body: copy[after.status].body,
+        actionUrl: '/sell',
+        sourceEventId: `promo_${promoId}_${after.status}`,
+      });
+    }
+  }
+});
+
+// ---- 8. Scheduled Jobs & Campaign Dispatcher ----
+export const processScheduledNotificationJobs = onSchedule('every 10 minutes', async () => {
+  const nowTs = admin.firestore.Timestamp.now();
+
+  // Process pending notificationJobs (max 3 attempts)
+  const jobsSnap = await db
+    .collection('notificationJobs')
+    .where('status', '==', 'pending')
+    .where('scheduledAt', '<=', nowTs)
+    .limit(100)
+    .get();
+
+  for (const jobDoc of jobsSnap.docs) {
+    const job = jobDoc.data();
+    const attempts = Number(job.attempts || 0);
+    if (attempts >= 3) {
+      await jobDoc.ref.update({
+        status: 'failed',
+        lastError: 'Exceeded maximum retry attempts (3)',
+        processedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      continue;
+    }
+
+    try {
+      await jobDoc.ref.update({ status: 'processing', attempts: attempts + 1 });
+
+      if (String(job.type).startsWith('abandoned_cart')) {
+        const cartSnap = await db.collection('carts').doc(job.userId).get();
+        if (!cartSnap.exists || cartSnap.data()?.status !== 'active') {
+          await jobDoc.ref.update({ status: 'cancelled' });
+          continue;
+        }
+        await createIdempotentNotification({
+          userId: job.userId,
+          type: job.type,
+          category: 'updates',
+          title: 'You left items in your cart',
+          body: 'Your YardPlug cart is still waiting. Complete your order before items sell out.',
+          actionUrl: '/cart',
+          sourceEventId: `job_${jobDoc.id}`,
+          isMarketing: true,
+        });
+      } else if (String(job.type).startsWith('booking_reminder')) {
+        const bookingSnap = await db.collection('bookings').doc(job.referenceId).get();
+        if (!bookingSnap.exists || ['cancelled', 'rejected', 'completed'].includes(bookingSnap.data()?.status)) {
+          await jobDoc.ref.update({ status: 'cancelled' });
+          continue;
+        }
+        const b = bookingSnap.data()!;
+        const is1h = String(job.type).includes('1h');
+        await createIdempotentNotification({
+          userId: job.userId,
+          type: job.type,
+          category: 'bookings',
+          title: is1h ? 'Booking starting in 1 hour' : 'Upcoming booking tomorrow',
+          body: `${b.serviceTitle} with ${b.providerName} (${b.appointmentSlot}).`,
+          actionUrl: '/bookings',
+          sourceEventId: `job_${jobDoc.id}`,
+          bypassQuietHours: is1h,
+        });
+      }
+
+      await jobDoc.ref.update({
+        status: 'sent',
+        processedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    } catch (err) {
+      const nextAttempts = attempts + 1;
+      await jobDoc.ref.update({
+        status: nextAttempts >= 3 ? 'failed' : 'pending',
+        lastError: err instanceof Error ? err.message.slice(0, 300) : 'Job processing error',
+        processedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    }
+  }
+
+  // Process due Admin Notification Campaigns
+  const campaignsSnap = await db
+    .collection('notificationCampaigns')
+    .where('status', '==', 'scheduled')
+    .where('scheduledAt', '<=', nowTs)
+    .limit(10)
+    .get();
+
+  for (const campDoc of campaignsSnap.docs) {
+    const camp = campDoc.data();
+    await campDoc.ref.update({ status: 'sending' });
+    try {
+      let usersQuery: admin.firestore.Query = db.collection('users');
+      if (camp.audience === 'all_sellers') {
+        usersQuery = usersQuery.where('vendorStatus', '==', 'approved');
+      } else if (camp.audience === 'all_buyers') {
+        usersQuery = usersQuery.where('vendorStatus', '==', 'none');
+      } else if (camp.audience === 'location' && camp.targetValue) {
+        usersQuery = usersQuery.where('location', '==', camp.targetValue);
+      }
+      const userSnap = await usersQuery.limit(500).get();
+      await Promise.all(
+        userSnap.docs.map((u) =>
+          createIdempotentNotification({
+            userId: u.id,
+            type: 'admin_campaign',
+            category: 'promotions',
+            title: camp.title,
+            body: camp.message,
+            actionUrl: camp.actionUrl || '/explore',
+            sourceEventId: `campaign_${campDoc.id}`,
+            isMarketing: true,
+          })
+        )
+      );
+      await campDoc.ref.update({
+        status: 'sent',
+        sentAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    } catch (err) {
+      logger.error('Failed to dispatch campaign', { campaignId: campDoc.id, err });
+      await campDoc.ref.update({ status: 'failed' });
+    }
+  }
+});

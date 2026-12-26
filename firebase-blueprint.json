@@ -1,0 +1,494 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Registered buyer/vendor account profile (PII strictly owner/admin readable)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "location": { "type": "string", "maxLength": 120 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "vendorStatus": { "type": "string", "enum": ["none", "pending", "approved", "rejected"] },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "favoriteIds": { "type": "array", "description": "Up to 100 favorited listing IDs" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "vendorStatus", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted role document granting admin privileges",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedAt"]
+    },
+    "VendorApplication": {
+      "title": "VendorApplication",
+      "description": "Onboarding application submitted by a user requesting vendor approval",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "applicantUid": { "type": "string", "maxLength": 128 },
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "description": { "type": "string", "minLength": 10, "maxLength": 600 },
+        "category": { "type": "string", "maxLength": 60 },
+        "contactPhone": { "type": "string", "maxLength": 32 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "location": { "type": "string", "maxLength": 120 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "kycNote": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "applicantUid", "businessName", "description", "category", "contactPhone", "contactEmail", "location", "status", "createdAt", "updatedAt"]
+    },
+    "Store": {
+      "title": "Store",
+      "description": "Approved vendor storefront",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "maxLength": 60 },
+        "location": { "type": "string", "maxLength": 120 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "verified": { "type": "boolean" },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "name", "category", "location", "verified", "status", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Marketplace category taxonomy",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 60 },
+        "slug": { "type": "string", "maxLength": 60 },
+        "type": { "type": "string", "enum": ["product", "service", "both"] },
+        "sortOrder": { "type": "number" }
+      },
+      "required": ["id", "name", "slug", "type", "sortOrder"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Physical product listed by an approved vendor (price in integer kobo)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "vendorName": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "category": { "type": "string", "maxLength": 60 },
+        "priceKobo": { "type": "integer" },
+        "compareAtPriceKobo": { "type": "integer" },
+        "stock": { "type": "integer" },
+        "location": { "type": "string", "maxLength": 120 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "gallery": { "type": "array" },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "draft", "paused", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerUid", "vendorName", "title", "description", "category", "priceKobo", "stock", "location", "status", "createdAt", "updatedAt"]
+    },
+    "Service": {
+      "title": "Service",
+      "description": "Local bookable service listed by an approved vendor (price in integer kobo)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "providerName": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "category": { "type": "string", "maxLength": 60 },
+        "startingPriceKobo": { "type": "integer" },
+        "durationMinutes": { "type": "integer" },
+        "location": { "type": "string", "maxLength": 120 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "availableSlots": { "type": "array" },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "draft", "paused", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerUid", "providerName", "title", "description", "category", "startingPriceKobo", "location", "status", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Single-vendor buyer order (totals in integer kobo; payment verified backend-only)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "vendorUid": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "storeName": { "type": "string", "maxLength": 100 },
+        "fulfillment": { "type": "string", "enum": ["delivery", "pickup"] },
+        "deliveryAddress": { "type": "string", "maxLength": 240 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "subtotalKobo": { "type": "integer" },
+        "deliveryFeeKobo": { "type": "integer" },
+        "totalKobo": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["flutterwave_pending", "pay_on_pickup"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "pending_verification", "verified"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "preparing", "ready", "dispatched", "completed", "cancelled", "rejected"] },
+        "itemsCount": { "type": "integer" },
+        "itemsSummary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "buyerUid", "vendorUid", "storeId", "storeName", "fulfillment", "customerName", "customerPhone", "subtotalKobo", "deliveryFeeKobo", "totalKobo", "paymentMethod", "paymentStatus", "status", "itemsCount", "createdAt", "updatedAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Service appointment booking request",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "vendorUid": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "serviceId": { "type": "string", "maxLength": 128 },
+        "serviceTitle": { "type": "string", "maxLength": 120 },
+        "providerName": { "type": "string", "maxLength": 100 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "appointmentSlot": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 400 },
+        "priceKobo": { "type": "integer" },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "pending_verification", "verified"] },
+        "status": { "type": "string", "enum": ["requested", "confirmed", "rescheduled", "completed", "cancelled", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "buyerUid", "vendorUid", "storeId", "serviceId", "serviceTitle", "providerName", "customerName", "customerPhone", "appointmentSlot", "priceKobo", "paymentStatus", "status", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Backend-verified payment record (no client writes allowed)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "vendorUid": { "type": "string", "maxLength": 128 },
+        "reference": { "type": "string", "maxLength": 128 },
+        "provider": { "type": "string", "enum": ["flutterwave"] },
+        "amountKobo": { "type": "integer" },
+        "status": { "type": "string", "enum": ["initiated", "verified", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "buyerUid", "vendorUid", "reference", "provider", "amountKobo", "status", "createdAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Immutable financial ledger record (backend-only writes)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "vendorUid": { "type": "string", "maxLength": 128 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "amountKobo": { "type": "integer" },
+        "type": { "type": "string", "enum": ["order", "booking", "payout", "refund"] },
+        "status": { "type": "string", "enum": ["pending", "settled", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "vendorUid", "amountKobo", "type", "status", "createdAt"]
+    },
+    "Payout": {
+      "title": "Payout",
+      "description": "Vendor payout settlement record (backend/admin-only)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "vendorUid": { "type": "string", "maxLength": 128 },
+        "amountKobo": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "paid", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "vendorUid", "amountKobo", "status", "createdAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Buyer review for a product or service",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["product", "service", "store"] },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetId", "targetType", "authorUid", "authorName", "rating", "comment", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Extended real-time in-app notification record (idempotent via sourceEventId)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "enum": ["orders", "bookings", "messages", "updates", "promotions"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "body": { "type": "string", "maxLength": 300 },
+        "actionUrl": { "type": "string", "maxLength": 240 },
+        "sourceEventId": { "type": "string", "maxLength": 160 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "body", "read", "createdAt"]
+    },
+    "NotificationPreference": {
+      "title": "NotificationPreference",
+      "description": "Per-user channel, category, marketing, abandoned cart, and quiet-hours controls",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "channels": { "type": "object" },
+        "categories": { "type": "object" },
+        "quietHours": { "type": "object" },
+        "marketingEnabled": { "type": "boolean" },
+        "abandonedCartEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "channels", "categories", "quietHours", "marketingEnabled", "abandonedCartEnabled", "updatedAt"]
+    },
+    "DeviceToken": {
+      "title": "DeviceToken",
+      "description": "FCM Web Push device token owned by a user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "token": { "type": "string", "maxLength": 512 },
+        "platform": { "type": "string", "maxLength": 48 },
+        "browser": { "type": "string", "maxLength": 64 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastUsedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "token", "platform", "browser", "isActive", "createdAt", "updatedAt"]
+    },
+    "UserInterest": {
+      "title": "UserInterest",
+      "description": "Buyer followed stores, favourite categories, wishlist IDs, and location relevance preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "favouriteProductCategories": { "type": "array" },
+        "favouriteServiceCategories": { "type": "array" },
+        "favouriteStores": { "type": "array" },
+        "wishlistProductIds": { "type": "array" },
+        "locationPreferences": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "favouriteProductCategories", "favouriteServiceCategories", "favouriteStores", "wishlistProductIds", "locationPreferences", "updatedAt"]
+    },
+    "NotificationJob": {
+      "title": "NotificationJob",
+      "description": "Scheduled notification job (abandoned cart, booking reminder, campaign dispatch)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 64 },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["pending", "processing", "sent", "cancelled", "failed"] },
+        "attempts": { "type": "integer" },
+        "lastError": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "processedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "type", "referenceId", "scheduledAt", "status", "attempts", "createdAt"]
+    },
+    "NotificationCampaign": {
+      "title": "NotificationCampaign",
+      "description": "Admin-managed official YardPlug announcement or promotional notification campaign",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 300 },
+        "audience": { "type": "string", "enum": ["all_buyers", "all_sellers", "all_users", "category", "location"] },
+        "targetValue": { "type": "string", "maxLength": 120 },
+        "actionUrl": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["draft", "scheduled", "sending", "sent", "cancelled", "failed"] },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "sentAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "message", "audience", "status", "createdBy", "createdAt"]
+    },
+    "NotificationDeliveryLog": {
+      "title": "NotificationDeliveryLog",
+      "description": "Backend delivery audit log per notification & channel",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "notificationId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "channel": { "type": "string", "enum": ["in_app", "push", "email"] },
+        "status": { "type": "string", "enum": ["queued", "sent", "skipped", "failed"] },
+        "providerResponse": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "notificationId", "userId", "channel", "status", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Real-time buyer-to-seller conversation thread",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "maxLength": 100 },
+        "vendorUid": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "storeName": { "type": "string", "maxLength": 100 },
+        "listingTitle": { "type": "string", "maxLength": 120 },
+        "listingUrl": { "type": "string", "maxLength": 240 },
+        "lastMessageText": { "type": "string", "maxLength": 240 },
+        "lastSenderUid": { "type": "string", "maxLength": 128 },
+        "buyerUnreadCount": { "type": "integer" },
+        "vendorUnreadCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "buyerUid", "buyerName", "vendorUid", "storeId", "storeName", "buyerUnreadCount", "vendorUnreadCount", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Individual message inside a conversation subcollection",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 100 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderUid", "senderName", "text", "createdAt"]
+    },
+    "Promotion": {
+      "title": "Promotion",
+      "description": "YardPlug Promote seller advertising campaign",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "vendorUid": { "type": "string", "maxLength": 128 },
+        "storeName": { "type": "string", "maxLength": 100 },
+        "listingTitle": { "type": "string", "maxLength": 120 },
+        "budgetKobo": { "type": "integer" },
+        "durationDays": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "active", "ended"] },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "vendorUid", "storeName", "listingTitle", "budgetKobo", "durationDays", "status", "createdAt", "updatedAt"]
+    },
+    "CartSnapshot": {
+      "title": "CartSnapshot",
+      "description": "Authenticated user active cart activity snapshot for abandoned cart reminders",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "itemsCount": { "type": "integer" },
+        "subtotalKobo": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "completed", "cleared"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "itemsCount", "subtotalKobo", "status", "updatedAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Moderation report or user complaint",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["product", "service", "store", "order", "booking"] },
+        "reason": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "targetId", "targetType", "reason", "status", "createdAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable log of administrative actions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetPath": { "type": "string", "maxLength": 240 },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "adminUid", "action", "targetPath", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Private user profile and PII" },
+    "/admins/{adminId}": { "schema": { "$ref": "#/entities/AdminMarker" }, "description": "Admin role grants (read-only)" },
+    "/vendorApplications/{applicationId}": { "schema": { "$ref": "#/entities/VendorApplication" }, "description": "Vendor onboarding applications" },
+    "/stores/{storeId}": { "schema": { "$ref": "#/entities/Store" }, "description": "Public approved vendor storefronts" },
+    "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Marketplace category definitions" },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Public product listings" },
+    "/services/{serviceId}": { "schema": { "$ref": "#/entities/Service" }, "description": "Public service listings" },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Single-vendor buyer orders" },
+    "/bookings/{bookingId}": { "schema": { "$ref": "#/entities/Booking" }, "description": "Service appointment bookings" },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Backend-verified payment records" },
+    "/transactions/{transactionId}": { "schema": { "$ref": "#/entities/Transaction" }, "description": "Auditable financial transactions" },
+    "/payouts/{payoutId}": { "schema": { "$ref": "#/entities/Payout" }, "description": "Vendor payout records" },
+    "/reviews/{reviewId}": { "schema": { "$ref": "#/entities/Review" }, "description": "Public reviews" },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Per-user notifications" },
+    "/notificationPreferences/{userId}": { "schema": { "$ref": "#/entities/NotificationPreference" }, "description": "Per-user notification controls & quiet hours" },
+    "/deviceTokens/{tokenId}": { "schema": { "$ref": "#/entities/DeviceToken" }, "description": "FCM Web Push device tokens per account" },
+    "/userInterests/{userId}": { "schema": { "$ref": "#/entities/UserInterest" }, "description": "Followed stores, favourite categories & wishlist IDs" },
+    "/notificationJobs/{jobId}": { "schema": { "$ref": "#/entities/NotificationJob" }, "description": "Scheduled reminders & abandoned cart jobs (backend writes)" },
+    "/notificationCampaigns/{campaignId}": { "schema": { "$ref": "#/entities/NotificationCampaign" }, "description": "Admin-managed official YardPlug campaigns" },
+    "/notificationDeliveryLogs/{logId}": { "schema": { "$ref": "#/entities/NotificationDeliveryLog" }, "description": "Delivery logs (backend writes, admin reads)" },
+    "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Buyer-seller conversations" },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Real-time messages inside a conversation" },
+    "/promotions/{promotionId}": { "schema": { "$ref": "#/entities/Promotion" }, "description": "YardPlug Promote seller campaigns" },
+    "/carts/{userId}": { "schema": { "$ref": "#/entities/CartSnapshot" }, "description": "Active cart snapshot for abandoned cart reminders" },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "User complaints and moderation reports" },
+    "/adminAuditLogs/{logId}": { "schema": { "$ref": "#/entities/AdminAuditLog" }, "description": "Immutable admin audit trail" }
+  }
+}

@@ -1,0 +1,2353 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  User,
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  Timestamp,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  INITIAL_CATEGORIES,
+  INITIAL_PRODUCTS,
+  INITIAL_REVIEWS,
+  INITIAL_SERVICES,
+  INITIAL_STORES,
+} from '../data/catalogSeed';
+import {
+  OperationType,
+  auth,
+  db,
+  firebaseConfigured,
+  googleProvider,
+  handleFirestoreError,
+} from '../lib/firebase';
+import {
+  PushCapability,
+  checkPushCapability,
+  detectDevicePlatform,
+  requestPushPermissionAndGetToken,
+  subscribeForegroundMessages,
+} from '../services/messaging';
+import {
+  createDefaultNotificationPreferences,
+  createDefaultUserInterests,
+} from '../services/notifications';
+import {
+  AdminAuditLog,
+  AppNotification,
+  Booking,
+  BookingStatus,
+  CampaignAudience,
+  CartItem,
+  Category,
+  Conversation,
+  DeviceToken,
+  NotificationCampaign,
+  NotificationCategory,
+  NotificationDeliveryLog,
+  NotificationJob,
+  NotificationPreferences,
+  Order,
+  OrderStatus,
+  Product,
+  Promotion,
+  PromotionStatus,
+  Report,
+  Review,
+  Service,
+  Store,
+  ToastMessage,
+  UserInterests,
+  UserProfile,
+  VendorApplication,
+} from '../types/marketplace';
+import { createSafeId } from '../utils/format';
+import { toIsoString } from '../utils/time';
+
+const CART_KEY = 'yardplug_cart_v1';
+const LOC_KEY = 'yardplug_location_v1';
+const FAV_KEY = 'yardplug_favorites_v1';
+const PREF_KEY = 'yardplug_notif_prefs_v1';
+const INTEREST_KEY = 'yardplug_interests_v1';
+
+interface PendingCartConflict {
+  product: Product;
+  quantity: number;
+  currentStoreName: string;
+}
+
+interface MarketplaceContextValue {
+  // Auth & mode
+  authReady: boolean;
+  firebaseUser: User | null;
+  profile: UserProfile | null;
+  isDemoMode: boolean;
+  isAdmin: boolean;
+  signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
+  resendVerification: () => Promise<void>;
+  logout: () => Promise<void>;
+  enableDemoMode: (role: 'buyer' | 'vendor' | 'admin') => void;
+  updateUserProfile: (patch: { displayName: string; phone?: string; location?: string }) => Promise<void>;
+
+  // Location & notifications
+  location: string;
+  setLocation: (loc: string) => void;
+  notifications: AppNotification[];
+  notificationsLoading: boolean;
+  notificationsError: string | null;
+  hasMoreNotifications: boolean;
+  loadMoreNotifications: () => void;
+  unreadCount: number;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => Promise<void>;
+  deleteNotification: (id: string) => Promise<void>;
+  notificationPrefs: NotificationPreferences;
+  updateNotificationPreferences: (patch: Partial<NotificationPreferences>) => Promise<void>;
+  pushCapability: PushCapability | null;
+  refreshPushCapability: () => Promise<void>;
+  deviceTokens: DeviceToken[];
+  enablePushOnThisDevice: () => Promise<{ ok: boolean; message: string }>;
+  disableDeviceToken: (tokenId: string) => Promise<void>;
+  removeDeviceToken: (tokenId: string) => Promise<void>;
+  userInterests: UserInterests;
+  toggleFollowStore: (storeId: string) => Promise<void>;
+  toggleFavouriteCategory: (type: 'product' | 'service', slug: string) => Promise<void>;
+  toggleLocationInterest: (loc: string) => Promise<void>;
+
+  // Messaging
+  conversations: Conversation[];
+  unreadMessagesCount: number;
+  startOrOpenConversation: (input: {
+    storeId: string;
+    vendorUid: string;
+    storeName: string;
+    listingTitle?: string;
+    listingUrl?: string;
+  }) => Promise<string>;
+  sendMessage: (conversationId: string, text: string) => Promise<void>;
+  markConversationRead: (conversationId: string) => Promise<void>;
+
+  // YardPlug Promote
+  promotions: Promotion[];
+  submitPromotion: (input: { listingTitle: string; budgetKobo: number; durationDays: number }) => Promise<void>;
+  updatePromotionStatus: (promoId: string, status: PromotionStatus, rejectionReason?: string) => Promise<void>;
+
+  // Admin Campaigns & Delivery
+  campaigns: NotificationCampaign[];
+  deliveryLogs: NotificationDeliveryLog[];
+  notificationJobs: NotificationJob[];
+  createNotificationCampaign: (input: {
+    title: string;
+    message: string;
+    audience: CampaignAudience;
+    targetValue?: string;
+    actionUrl?: string;
+    scheduledAt?: string;
+  }) => Promise<void>;
+  cancelNotificationCampaign: (campaignId: string) => Promise<void>;
+  previewNotificationCampaign: (campaignId: string) => void;
+
+  // Catalog
+  categories: Category[];
+  stores: Store[];
+  products: Product[];
+  services: Service[];
+  reviews: Review[];
+  favorites: string[];
+  toggleFavorite: (id: string) => void;
+  addReview: (targetId: string, targetType: 'product' | 'service' | 'store', rating: number, comment: string) => Promise<void>;
+
+  // Cart (single-vendor MVP)
+  cart: CartItem[];
+  cartCount: number;
+  cartStoreId: string | null;
+  cartStoreName: string | null;
+  cartSubtotalKobo: number;
+  addToCart: (product: Product, quantity?: number) => void;
+  updateCartQty: (productId: string, quantity: number) => void;
+  removeFromCart: (productId: string) => void;
+  clearCart: () => void;
+  pendingCartConflict: PendingCartConflict | null;
+  confirmReplaceCart: () => void;
+  cancelReplaceCart: () => void;
+
+  // Orders & Bookings
+  orders: Order[];
+  bookings: Booking[];
+  placeOrder: (payload: Omit<Order, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>) => Promise<Order>;
+  updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
+  createBooking: (payload: Omit<Booking, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>) => Promise<Booking>;
+  updateBookingStatus: (bookingId: string, status: BookingStatus) => Promise<void>;
+
+  // Vendor onboarding & management
+  vendorApplications: VendorApplication[];
+  myApplication: VendorApplication | null;
+  myStore: Store | null;
+  submitVendorApplication: (input: {
+    businessName: string;
+    description: string;
+    category: string;
+    contactPhone: string;
+    contactEmail: string;
+    location: string;
+    kycNote?: string;
+  }) => Promise<void>;
+  addVendorProduct: (input: Omit<Product, 'id' | 'storeId' | 'ownerUid' | 'vendorName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  updateVendorProduct: (productId: string, patch: Partial<Product>) => Promise<void>;
+  removeVendorProduct: (productId: string) => Promise<void>;
+  addVendorService: (input: Omit<Service, 'id' | 'storeId' | 'ownerUid' | 'providerName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  updateVendorService: (serviceId: string, patch: Partial<Service>) => Promise<void>;
+  updateStoreSettings: (patch: Partial<Store>) => Promise<void>;
+
+  // Admin
+  reports: Report[];
+  auditLogs: AdminAuditLog[];
+  approveVendorApplication: (appId: string, note?: string) => Promise<void>;
+  rejectVendorApplication: (appId: string, note?: string) => Promise<void>;
+  moderateListing: (type: 'product' | 'service', id: string, status: 'active' | 'paused' | 'removed') => Promise<void>;
+  submitReport: (targetId: string, targetType: Report['targetType'], reason: string) => Promise<void>;
+  resolveReport: (reportId: string, status: Report['status']) => Promise<void>;
+
+  // Toasts
+  toasts: ToastMessage[];
+  pushToast: (title: string, description?: string, tone?: ToastMessage['tone']) => void;
+  dismissToast: (id: string) => void;
+}
+
+const MarketplaceContext = createContext<MarketplaceContextValue | null>(null);
+
+export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [isDemoMode, setIsDemoMode] = useState(false);
+  const [isAdminFlag, setIsAdminFlag] = useState(false);
+
+  const [location, setLocationState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(LOC_KEY) || 'Oye-Ekiti';
+    } catch {
+      return 'Oye-Ekiti';
+    }
+  });
+
+  const [categories] = useState<Category[]>(INITIAL_CATEGORIES);
+  const [stores, setStores] = useState<Store[]>(INITIAL_STORES);
+  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
+  const [services, setServices] = useState<Service[]>(INITIAL_SERVICES);
+  const [reviews, setReviews] = useState<Review[]>(INITIAL_REVIEWS);
+
+  const [favorites, setFavorites] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(FAV_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(CART_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [pendingCartConflict, setPendingCartConflict] = useState<PendingCartConflict | null>(null);
+
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [vendorApplications, setVendorApplications] = useState<VendorApplication[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([
+    {
+      id: 'notif_welcome',
+      userId: 'guest',
+      type: 'welcome',
+      category: 'updates',
+      title: 'Welcome to YardPlug',
+      body: 'Browse verified products and local services across Oye-Ekiti and FUOYE.',
+      actionUrl: '/explore',
+      read: false,
+      createdAt: new Date().toISOString(),
+    },
+  ]);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const [notificationsLimit, setNotificationsLimit] = useState(25);
+  const [hasMoreNotifications, setHasMoreNotifications] = useState(false);
+
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(() => {
+    try {
+      const raw = localStorage.getItem(PREF_KEY);
+      return raw ? (JSON.parse(raw) as NotificationPreferences) : createDefaultNotificationPreferences('guest');
+    } catch {
+      return createDefaultNotificationPreferences('guest');
+    }
+  });
+  const [pushCapability, setPushCapability] = useState<PushCapability | null>(null);
+  const [deviceTokens, setDeviceTokens] = useState<DeviceToken[]>([]);
+  const [userInterests, setUserInterests] = useState<UserInterests>(() => {
+    try {
+      const raw = localStorage.getItem(INTEREST_KEY);
+      return raw ? (JSON.parse(raw) as UserInterests) : createDefaultUserInterests('guest');
+    } catch {
+      return createDefaultUserInterests('guest');
+    }
+  });
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [campaigns, setCampaigns] = useState<NotificationCampaign[]>([]);
+  const [deliveryLogs, setDeliveryLogs] = useState<NotificationDeliveryLog[]>([]);
+  const [notificationJobs, setNotificationJobs] = useState<NotificationJob[]>([]);
+
+  const [reports, setReports] = useState<Report[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const pushToast = useCallback(
+    (title: string, description?: string, tone: ToastMessage['tone'] = 'info') => {
+      const id = createSafeId('toast');
+      setToasts((prev) => [...prev.slice(-3), { id, title, description, tone }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4200);
+    },
+    []
+  );
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Persist cart, location, and favorites locally
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_KEY, JSON.stringify(cart));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAV_KEY, JSON.stringify(favorites));
+    } catch {
+      // ignore
+    }
+  }, [favorites]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREF_KEY, JSON.stringify(notificationPrefs));
+    } catch {
+      // ignore
+    }
+  }, [notificationPrefs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(INTEREST_KEY, JSON.stringify(userInterests));
+    } catch {
+      // ignore
+    }
+  }, [userInterests]);
+
+  const refreshPushCapability = useCallback(async () => {
+    const cap = await checkPushCapability();
+    setPushCapability(cap);
+  }, []);
+
+  useEffect(() => {
+    void refreshPushCapability();
+  }, [refreshPushCapability]);
+
+  // Listen for foreground FCM messages (only if supported)
+  useEffect(() => {
+    let cleanup: (() => void) | null = null;
+    void subscribeForegroundMessages((payload) => {
+      const title = payload.notification?.title || payload.data?.title || 'YardPlug update';
+      const body = payload.notification?.body || payload.data?.body || '';
+      pushToast(title, body, 'info');
+    }).then((unsub) => {
+      cleanup = unsub;
+    });
+    return () => {
+      if (cleanup) cleanup();
+    };
+  }, [pushToast]);
+
+  // Sync active cart snapshot for abandoned cart reminders when authenticated
+  useEffect(() => {
+    if (!authReady || !firebaseUser || isDemoMode || !firebaseConfigured) return;
+    const subtotal = cart.reduce((acc, i) => acc + i.priceKobo * i.quantity, 0);
+    const count = cart.reduce((acc, i) => acc + i.quantity, 0);
+    const payload: Record<string, unknown> = {
+      userId: firebaseUser.uid,
+      itemsCount: count,
+      subtotalKobo: subtotal,
+      status: count > 0 ? 'active' : 'cleared',
+      updatedAt: serverTimestamp(),
+    };
+    if (cart[0]?.storeId) payload.storeId = cart[0].storeId;
+    void setDoc(doc(db, 'carts', firebaseUser.uid), payload).catch(() => {});
+  }, [authReady, cart, firebaseUser, isDemoMode]);
+
+  const setLocation = useCallback((loc: string) => {
+    setLocationState(loc);
+    try {
+      localStorage.setItem(LOC_KEY, loc);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Firebase Auth listener
+  useEffect(() => {
+    if (!firebaseConfigured) {
+      setAuthReady(true);
+      return;
+    }
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setIsAdminFlag(false);
+        if (!isDemoMode) {
+          setProfile(null);
+        }
+        setAuthReady(true);
+        return;
+      }
+
+      setIsDemoMode(false);
+      const userRef = doc(db, 'users', user.uid);
+      try {
+        const snap = await getDoc(userRef);
+        const nowIso = new Date().toISOString();
+        if (snap.exists()) {
+          const data = snap.data() as Record<string, unknown>;
+          const loadedProfile: UserProfile = {
+            uid: user.uid,
+            displayName: String(data.displayName || user.displayName || 'YardPlug User'),
+            email: String(data.email || user.email || ''),
+            phone: data.phone ? String(data.phone) : undefined,
+            location: data.location ? String(data.location) : 'Oye-Ekiti',
+            avatarUrl: data.avatarUrl ? String(data.avatarUrl) : user.photoURL || undefined,
+            vendorStatus: (data.vendorStatus as UserProfile['vendorStatus']) || 'none',
+            storeId: data.storeId ? String(data.storeId) : undefined,
+            favoriteIds: Array.isArray(data.favoriteIds) ? (data.favoriteIds as string[]) : [],
+            createdAt: data.createdAt ? String(data.createdAt) : nowIso,
+            updatedAt: data.updatedAt ? String(data.updatedAt) : nowIso,
+          };
+          setProfile(loadedProfile);
+          if (loadedProfile.favoriteIds?.length) {
+            setFavorites(loadedProfile.favoriteIds);
+          }
+        } else {
+          const newProfile = {
+            uid: user.uid,
+            displayName: user.displayName || user.email?.split('@')[0] || 'YardPlug Buyer',
+            email: user.email || '',
+            location: 'Oye-Ekiti',
+            vendorStatus: 'none' as const,
+            favoriteIds: [],
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(userRef, newProfile);
+          setProfile({
+            uid: user.uid,
+            displayName: newProfile.displayName,
+            email: newProfile.email,
+            location: 'Oye-Ekiti',
+            vendorStatus: 'none',
+            favoriteIds: [],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+
+        // Check admin marker cleanly
+        const bootstrappedAdmin =
+          user.emailVerified && user.email === 'iconicfootball36@gmail.com';
+        if (bootstrappedAdmin) {
+          setIsAdminFlag(true);
+        } else {
+          try {
+            const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+            setIsAdminFlag(adminSnap.exists());
+          } catch {
+            setIsAdminFlag(false);
+          }
+        }
+      } catch (err) {
+        console.warn('Could not sync user profile from Firestore:', err);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return unsubscribe;
+  }, [isDemoMode]);
+
+  // Load scoped user/vendor/admin records & real-time listeners when authenticated
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    const uid = firebaseUser.uid;
+    setNotificationsLoading(true);
+    setNotificationsError(null);
+
+    const loadStaticScoped = async () => {
+      try {
+        const [appSnap, orderSnap, bookSnap, prefSnap, interestSnap] = await Promise.all([
+          getDocs(query(collection(db, 'vendorApplications'), where('applicantUid', '==', uid), limit(20))),
+          getDocs(query(collection(db, 'orders'), where('buyerUid', '==', uid), limit(40))),
+          getDocs(query(collection(db, 'bookings'), where('buyerUid', '==', uid), limit(40))),
+          getDoc(doc(db, 'notificationPreferences', uid)),
+          getDoc(doc(db, 'userInterests', uid)),
+        ]);
+
+        if (!appSnap.empty) {
+          setVendorApplications(
+            appSnap.docs.map((d) => ({ ...(d.data() as VendorApplication), id: d.id }))
+          );
+        }
+        if (!orderSnap.empty) {
+          setOrders(orderSnap.docs.map((d) => ({ ...(d.data() as Order), id: d.id })));
+        }
+        if (!bookSnap.empty) {
+          setBookings(bookSnap.docs.map((d) => ({ ...(d.data() as Booking), id: d.id })));
+        }
+        if (prefSnap.exists()) {
+          const data = prefSnap.data() as Record<string, unknown>;
+          const defaults = createDefaultNotificationPreferences(uid);
+          setNotificationPrefs({
+            ...defaults,
+            ...(data as Partial<NotificationPreferences>),
+            userId: uid,
+            updatedAt: toIsoString(data.updatedAt),
+          });
+        }
+        if (interestSnap.exists()) {
+          const data = interestSnap.data() as Record<string, unknown>;
+          const defaults = createDefaultUserInterests(uid);
+          setUserInterests({
+            ...defaults,
+            ...(data as Partial<UserInterests>),
+            userId: uid,
+            updatedAt: toIsoString(data.updatedAt),
+          });
+        }
+      } catch (error) {
+        console.warn('Scoped Firestore read skipped or denied:', error);
+      }
+    };
+    void loadStaticScoped();
+
+    // Real-time Notifications listener with pagination
+    const unsubNotifs = onSnapshot(
+      query(
+        collection(db, 'notifications'),
+        where('userId', '==', uid),
+        orderBy('createdAt', 'desc'),
+        limit(notificationsLimit)
+      ),
+      (snap) => {
+        const list: AppNotification[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            userId: String(data.userId || uid),
+            type: data.type ? String(data.type) : undefined,
+            category: data.category as NotificationCategory | undefined,
+            title: String(data.title || 'Update'),
+            body: String(data.body || ''),
+            actionUrl: data.actionUrl ? String(data.actionUrl) : undefined,
+            sourceEventId: data.sourceEventId ? String(data.sourceEventId) : undefined,
+            read: Boolean(data.read),
+            createdAt: toIsoString(data.createdAt),
+            expiresAt: data.expiresAt ? toIsoString(data.expiresAt) : undefined,
+          };
+        });
+        setNotifications(list);
+        setHasMoreNotifications(snap.docs.length >= notificationsLimit);
+        setNotificationsLoading(false);
+      },
+      (err) => {
+        console.warn('Notifications listener error:', err);
+        setNotificationsError('Could not sync live notifications right now. Showing local view.');
+        setNotificationsLoading(false);
+      }
+    );
+
+    // Real-time Device Tokens listener
+    const unsubTokens = onSnapshot(
+      query(collection(db, 'deviceTokens'), where('userId', '==', uid), limit(15)),
+      (snap) => {
+        setDeviceTokens(
+          snap.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              userId: String(data.userId || uid),
+              token: String(data.token || ''),
+              platform: String(data.platform || 'Web'),
+              browser: String(data.browser || 'Browser'),
+              isActive: Boolean(data.isActive),
+              createdAt: toIsoString(data.createdAt),
+              updatedAt: toIsoString(data.updatedAt),
+              lastUsedAt: data.lastUsedAt ? toIsoString(data.lastUsedAt) : undefined,
+            };
+          })
+        );
+      },
+      () => {}
+    );
+
+    // Real-time Conversations listeners (buyer side + vendor side merged)
+    let buyerConvs: Conversation[] = [];
+    let vendorConvs: Conversation[] = [];
+    const mergeConvs = () => {
+      const map = new Map<string, Conversation>();
+      [...buyerConvs, ...vendorConvs].forEach((c) => map.set(c.id, c));
+      const merged = Array.from(map.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      setConversations(merged);
+    };
+    const mapConv = (d: { id: string; data: () => Record<string, unknown> }): Conversation => {
+      const data = d.data();
+      return {
+        id: d.id,
+        buyerUid: String(data.buyerUid || ''),
+        buyerName: String(data.buyerName || 'Buyer'),
+        vendorUid: String(data.vendorUid || ''),
+        storeId: String(data.storeId || ''),
+        storeName: String(data.storeName || 'Store'),
+        listingTitle: data.listingTitle ? String(data.listingTitle) : undefined,
+        listingUrl: data.listingUrl ? String(data.listingUrl) : undefined,
+        lastMessageText: data.lastMessageText ? String(data.lastMessageText) : undefined,
+        lastSenderUid: data.lastSenderUid ? String(data.lastSenderUid) : undefined,
+        buyerUnreadCount: Number(data.buyerUnreadCount || 0),
+        vendorUnreadCount: Number(data.vendorUnreadCount || 0),
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    };
+
+    const unsubBuyerConvs = onSnapshot(
+      query(collection(db, 'conversations'), where('buyerUid', '==', uid), limit(30)),
+      (snap) => {
+        buyerConvs = snap.docs.map((d) => mapConv(d));
+        mergeConvs();
+      },
+      () => {}
+    );
+    const unsubVendorConvs = onSnapshot(
+      query(collection(db, 'conversations'), where('vendorUid', '==', uid), limit(30)),
+      (snap) => {
+        vendorConvs = snap.docs.map((d) => mapConv(d));
+        mergeConvs();
+      },
+      () => {}
+    );
+
+    // Real-time Promotions listener (vendor owns, admin sees all)
+    const promosQuery = isAdminFlag
+      ? query(collection(db, 'promotions'), orderBy('createdAt', 'desc'), limit(50))
+      : query(collection(db, 'promotions'), where('vendorUid', '==', uid), limit(30));
+    const unsubPromos = onSnapshot(
+      promosQuery,
+      (snap) => {
+        setPromotions(
+          snap.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              storeId: String(data.storeId || ''),
+              vendorUid: String(data.vendorUid || ''),
+              storeName: String(data.storeName || ''),
+              listingTitle: String(data.listingTitle || ''),
+              budgetKobo: Number(data.budgetKobo || 0),
+              durationDays: Number(data.durationDays || 7),
+              status: (data.status as PromotionStatus) || 'pending',
+              rejectionReason: data.rejectionReason ? String(data.rejectionReason) : undefined,
+              createdAt: toIsoString(data.createdAt),
+              updatedAt: toIsoString(data.updatedAt),
+            };
+          })
+        );
+      },
+      () => {}
+    );
+
+    // Admin-only listeners for Campaigns, Delivery Logs & Failed Jobs
+    let unsubCampaigns: (() => void) | undefined;
+    let unsubLogs: (() => void) | undefined;
+    let unsubJobs: (() => void) | undefined;
+    if (isAdminFlag) {
+      unsubCampaigns = onSnapshot(
+        query(collection(db, 'notificationCampaigns'), orderBy('createdAt', 'desc'), limit(40)),
+        (snap) => {
+          setCampaigns(
+            snap.docs.map((d) => {
+              const data = d.data() as Record<string, unknown>;
+              return {
+                id: d.id,
+                title: String(data.title || ''),
+                message: String(data.message || ''),
+                audience: (data.audience as CampaignAudience) || 'all_users',
+                targetValue: data.targetValue ? String(data.targetValue) : undefined,
+                actionUrl: data.actionUrl ? String(data.actionUrl) : undefined,
+                status: (data.status as NotificationCampaign['status']) || 'draft',
+                scheduledAt: data.scheduledAt ? toIsoString(data.scheduledAt) : undefined,
+                sentAt: data.sentAt ? toIsoString(data.sentAt) : undefined,
+                createdBy: String(data.createdBy || ''),
+                createdAt: toIsoString(data.createdAt),
+              };
+            })
+          );
+        },
+        () => {}
+      );
+      unsubLogs = onSnapshot(
+        query(collection(db, 'notificationDeliveryLogs'), orderBy('createdAt', 'desc'), limit(50)),
+        (snap) => {
+          setDeliveryLogs(
+            snap.docs.map((d) => {
+              const data = d.data() as Record<string, unknown>;
+              return {
+                id: d.id,
+                notificationId: String(data.notificationId || ''),
+                userId: String(data.userId || ''),
+                channel: (data.channel as NotificationDeliveryLog['channel']) || 'in_app',
+                status: (data.status as NotificationDeliveryLog['status']) || 'queued',
+                providerResponse: data.providerResponse ? String(data.providerResponse) : undefined,
+                createdAt: toIsoString(data.createdAt),
+              };
+            })
+          );
+        },
+        () => {}
+      );
+      unsubJobs = onSnapshot(
+        query(collection(db, 'notificationJobs'), orderBy('scheduledAt', 'desc'), limit(50)),
+        (snap) => {
+          setNotificationJobs(
+            snap.docs.map((d) => {
+              const data = d.data() as Record<string, unknown>;
+              return {
+                id: d.id,
+                userId: String(data.userId || ''),
+                type: String(data.type || ''),
+                referenceId: String(data.referenceId || ''),
+                scheduledAt: toIsoString(data.scheduledAt),
+                status: (data.status as NotificationJob['status']) || 'pending',
+                attempts: Number(data.attempts || 0),
+                lastError: data.lastError ? String(data.lastError) : undefined,
+                createdAt: toIsoString(data.createdAt),
+                processedAt: data.processedAt ? toIsoString(data.processedAt) : undefined,
+              };
+            })
+          );
+        },
+        () => {}
+      );
+    }
+
+    return () => {
+      unsubNotifs();
+      unsubTokens();
+      unsubBuyerConvs();
+      unsubVendorConvs();
+      unsubPromos();
+      if (unsubCampaigns) unsubCampaigns();
+      if (unsubLogs) unsubLogs();
+      if (unsubJobs) unsubJobs();
+    };
+  }, [authReady, firebaseUser, isAdminFlag, notificationsLimit]);
+
+  // Public catalog fetch from Firestore (merges live approved listings with starter catalog)
+  useEffect(() => {
+    if (!firebaseConfigured) return;
+    const fetchCatalog = async () => {
+      try {
+        const [prodSnap, srvSnap, storeSnap] = await Promise.all([
+          getDocs(query(collection(db, 'products'), where('status', '==', 'active'), limit(40))),
+          getDocs(query(collection(db, 'services'), where('status', '==', 'active'), limit(40))),
+          getDocs(query(collection(db, 'stores'), where('status', '==', 'active'), limit(30))),
+        ]);
+        if (!storeSnap.empty) {
+          const remoteStores = storeSnap.docs.map((d) => ({ ...(d.data() as Store), id: d.id }));
+          setStores((prev) => {
+            const ids = new Set(remoteStores.map((s) => s.id));
+            return [...remoteStores, ...prev.filter((s) => !ids.has(s.id))];
+          });
+        }
+        if (!prodSnap.empty) {
+          const remoteProducts = prodSnap.docs.map((d) => ({ ...(d.data() as Product), id: d.id }));
+          setProducts((prev) => {
+            const ids = new Set(remoteProducts.map((p) => p.id));
+            return [...remoteProducts, ...prev.filter((p) => !ids.has(p.id))];
+          });
+        }
+        if (!srvSnap.empty) {
+          const remoteServices = srvSnap.docs.map((d) => ({ ...(d.data() as Service), id: d.id }));
+          setServices((prev) => {
+            const ids = new Set(remoteServices.map((s) => s.id));
+            return [...remoteServices, ...prev.filter((s) => !ids.has(s.id))];
+          });
+        }
+      } catch {
+        // Silent fallback to curated starter catalog if offline or unseeded
+      }
+    };
+    void fetchCatalog();
+  }, []);
+
+  // Auth actions
+  const signInWithGoogle = useCallback(async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      pushToast('Signed in with Google', 'Your YardPlug account is connected.', 'success');
+    } catch (err) {
+      pushToast('Google sign-in failed', err instanceof Error ? err.message : 'Try again.', 'error');
+    }
+  }, [pushToast]);
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      try {
+        await signInWithEmailAndPassword(auth, email, password);
+        pushToast('Welcome back', 'Signed in to YardPlug.', 'success');
+      } catch (err) {
+        pushToast(
+          'Sign-in failed',
+          'Check your email and password, or use Google sign-in if email login is not yet enabled in Firebase Console.',
+          'error'
+        );
+        throw err;
+      }
+    },
+    [pushToast]
+  );
+
+  const registerWithEmail = useCallback(
+    async (name: string, email: string, password: string) => {
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, email, password);
+        await updateProfile(cred.user, { displayName: name });
+        await sendEmailVerification(cred.user);
+        pushToast(
+          'Account created',
+          'Verification email sent. Please verify your email before posting orders or vendor applications.',
+          'success'
+        );
+      } catch (err) {
+        pushToast(
+          'Registration failed',
+          'Use Google sign-in or enable Email/Password authentication in Firebase Console.',
+          'error'
+        );
+        throw err;
+      }
+    },
+    [pushToast]
+  );
+
+  const resetPassword = useCallback(
+    async (email: string) => {
+      try {
+        await sendPasswordResetEmail(auth, email);
+        pushToast('Reset link sent', `Check ${email} for instructions.`, 'success');
+      } catch (err) {
+        pushToast('Could not send reset email', err instanceof Error ? err.message : 'Try again.', 'error');
+        throw err;
+      }
+    },
+    [pushToast]
+  );
+
+  const resendVerification = useCallback(async () => {
+    if (!auth.currentUser) return;
+    try {
+      await sendEmailVerification(auth.currentUser);
+      pushToast('Verification sent', 'Check your inbox to verify your email.', 'success');
+    } catch (err) {
+      pushToast('Could not resend', err instanceof Error ? err.message : 'Try later.', 'error');
+    }
+  }, [pushToast]);
+
+  const logout = useCallback(async () => {
+    setIsDemoMode(false);
+    setIsAdminFlag(false);
+    setProfile(null);
+    try {
+      if (auth.currentUser) {
+        await signOut(auth);
+      }
+    } catch {
+      // ignore
+    }
+    pushToast('Signed out', 'You can continue browsing YardPlug anytime.', 'info');
+  }, [pushToast]);
+
+  const enableDemoMode = useCallback(
+    (role: 'buyer' | 'vendor' | 'admin') => {
+      const now = new Date().toISOString();
+      setIsDemoMode(true);
+      setIsAdminFlag(role === 'admin');
+      const demoUid = role === 'vendor' ? 'vendor_demo_1' : role === 'admin' ? 'admin_demo' : 'buyer_demo';
+      setProfile({
+        uid: demoUid,
+        displayName:
+          role === 'vendor'
+            ? 'Seyi Adeyemi (Demo Vendor)'
+            : role === 'admin'
+              ? 'YardPlug Admin (Demo Preview)'
+              : 'Tolu Okafor (Demo Buyer)',
+        email: `${role}-demo@yardplug.local`,
+        phone: '0803 000 1122',
+        location: 'Oye-Ekiti',
+        vendorStatus: role === 'vendor' ? 'approved' : 'none',
+        storeId: role === 'vendor' ? 'store_ekiti_threads' : undefined,
+        favoriteIds: favorites,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      if (role === 'vendor' && orders.length === 0) {
+        setOrders([
+          {
+            id: 'ord_demo_104',
+            buyerUid: 'buyer_seed_1',
+            vendorUid: 'vendor_demo_1',
+            storeId: 'store_ekiti_threads',
+            storeName: 'Ekiti Threads',
+            fulfillment: 'delivery',
+            deliveryAddress: 'Phase II Hostel Area, Oye-Ekiti',
+            customerName: 'Damilola O.',
+            customerPhone: '0806 555 0199',
+            subtotalKobo: 2450000,
+            deliveryFeeKobo: 80000,
+            totalKobo: 2530000,
+            paymentMethod: 'flutterwave_pending',
+            paymentStatus: 'pending_verification',
+            status: 'pending',
+            itemsCount: 1,
+            itemsSummary: '1× Heavyweight Cobalt & Charcoal Hoodie',
+            createdAt: now,
+            updatedAt: now,
+          },
+        ]);
+      }
+
+      if (role === 'admin' && vendorApplications.length === 0) {
+        setVendorApplications([
+          {
+            id: 'app_demo_1',
+            applicantUid: 'applicant_seed_1',
+            businessName: 'Campus Lens Studio',
+            description: 'Portrait photography, matriculation shoots, and fast digital delivery around FUOYE.',
+            category: 'Photography',
+            contactPhone: '0813 444 9021',
+            contactEmail: 'lens@example.ng',
+            location: 'Oye Phase II (FUOYE)',
+            kycNote: 'Student ID & NIN ready for manual admin verification.',
+            status: 'pending',
+            createdAt: now,
+            updatedAt: now,
+          },
+        ]);
+        setReports([
+          {
+            id: 'rep_demo_1',
+            reporterUid: 'buyer_seed_2',
+            targetId: 'prod_wireless_earbuds',
+            targetType: 'product',
+            reason: 'Clarification requested on warranty duration before purchase.',
+            status: 'open',
+            createdAt: now,
+          },
+        ]);
+      }
+
+      // Seed local interactive demo notifications & conversation for previewing UI cleanly
+      setNotifications((prev) =>
+        prev.some((n) => n.id.startsWith('notif_demo_'))
+          ? prev
+          : [
+              {
+                id: 'notif_demo_order',
+                userId: demoUid,
+                type: 'order_accepted',
+                category: 'orders',
+                title: 'Sample preview: Order update',
+                body: 'Ekiti Threads accepted your demo order and started preparing it.',
+                actionUrl: '/orders',
+                read: false,
+                createdAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+              },
+              {
+                id: 'notif_demo_booking',
+                userId: demoUid,
+                type: 'booking_reminder_24h',
+                category: 'bookings',
+                title: 'Sample preview: Upcoming booking',
+                body: 'Remember to confirm your slot with Royal Fade Studio.',
+                actionUrl: '/bookings',
+                read: false,
+                createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+              },
+              ...prev,
+            ]
+      );
+
+      if (role === 'vendor' && promotions.length === 0) {
+        setPromotions([
+          {
+            id: 'promo_demo_1',
+            storeId: 'store_ekiti_threads',
+            vendorUid: demoUid,
+            storeName: 'Ekiti Threads',
+            listingTitle: 'Heavyweight Cobalt & Charcoal Hoodie',
+            budgetKobo: 500000,
+            durationDays: 7,
+            status: 'pending',
+            createdAt: now,
+            updatedAt: now,
+          },
+        ]);
+      }
+
+      pushToast(
+        'Demo preview mode active',
+        'This is an interactive local preview — not real authentication or backend payments.',
+        'warning'
+      );
+    },
+    [favorites, orders.length, promotions.length, pushToast, vendorApplications.length]
+  );
+
+  const updateUserProfile = useCallback(
+    async (patch: { displayName: string; phone?: string; location?: string }) => {
+      if (!profile) return;
+      const now = new Date().toISOString();
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'users', firebaseUser.uid), {
+            displayName: patch.displayName.slice(0, 100),
+            phone: (patch.phone || '').slice(0, 32),
+            location: (patch.location || 'Oye-Ekiti').slice(0, 120),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
+        }
+      }
+      setProfile({ ...profile, ...patch, updatedAt: now });
+      pushToast('Profile updated', 'Your changes have been saved.', 'success');
+    },
+    [firebaseUser, isDemoMode, profile, pushToast]
+  );
+
+  // Favorites (also synced to userInterests wishlistProductIds for price-drop/stock alerts)
+  const toggleFavorite = useCallback(
+    (id: string) => {
+      setFavorites((prev) => {
+        const exists = prev.includes(id);
+        const next = exists ? prev.filter((x) => x !== id) : [...prev, id].slice(0, 100);
+        if (firebaseUser && !isDemoMode) {
+          void updateDoc(doc(db, 'users', firebaseUser.uid), {
+            favoriteIds: next,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        return next;
+      });
+      setUserInterests((prev) => {
+        const isProduct = products.some((p) => p.id === id);
+        if (!isProduct) return prev;
+        const exists = prev.wishlistProductIds.includes(id);
+        const nextIds = exists
+          ? prev.wishlistProductIds.filter((x) => x !== id)
+          : [...prev.wishlistProductIds, id].slice(0, 100);
+        const updated: UserInterests = {
+          ...prev,
+          userId: profile?.uid || prev.userId,
+          wishlistProductIds: nextIds,
+          updatedAt: new Date().toISOString(),
+        };
+        if (firebaseUser && !isDemoMode) {
+          void setDoc(doc(db, 'userInterests', firebaseUser.uid), {
+            ...updated,
+            userId: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        return updated;
+      });
+    },
+    [firebaseUser, isDemoMode, products, profile?.uid]
+  );
+
+  const addReview = useCallback(
+    async (targetId: string, targetType: 'product' | 'service' | 'store', rating: number, comment: string) => {
+      if (!profile) {
+        pushToast('Sign in required', 'Sign in to leave a review.', 'warning');
+        return;
+      }
+      const id = createSafeId('rev');
+      const now = new Date().toISOString();
+      const review: Review = {
+        id,
+        targetId,
+        targetType,
+        authorUid: profile.uid,
+        authorName: profile.displayName.slice(0, 80),
+        rating: Math.min(5, Math.max(1, Math.round(rating))),
+        comment: comment.trim().slice(0, 600),
+        createdAt: now,
+      };
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'reviews', id), {
+            ...review,
+            createdAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `reviews/${id}`);
+        }
+      }
+      setReviews((prev) => [review, ...prev]);
+      pushToast('Review posted', 'Thank you for sharing feedback.', 'success');
+    },
+    [firebaseUser, isDemoMode, profile, pushToast]
+  );
+
+  // Cart (Single vendor MVP)
+  const addToCart = useCallback(
+    (product: Product, quantity = 1) => {
+      setCart((prev) => {
+        if (prev.length > 0 && prev[0].storeId !== product.storeId) {
+          setPendingCartConflict({
+            product,
+            quantity,
+            currentStoreName: prev[0].storeName,
+          });
+          return prev;
+        }
+        const existing = prev.find((i) => i.productId === product.id);
+        if (existing) {
+          return prev.map((i) =>
+            i.productId === product.id
+              ? { ...i, quantity: Math.min(product.stock, i.quantity + quantity) }
+              : i
+          );
+        }
+        return [
+          ...prev,
+          {
+            productId: product.id,
+            storeId: product.storeId,
+            vendorUid: product.ownerUid,
+            storeName: product.vendorName,
+            title: product.title,
+            priceKobo: product.priceKobo,
+            quantity: Math.min(product.stock, Math.max(1, quantity)),
+            stock: product.stock,
+            imageUrl: product.imageUrl,
+            visualVariant: product.visualVariant,
+            location: product.location,
+          },
+        ];
+      });
+      pushToast('Added to cart', product.title, 'success');
+    },
+    [pushToast]
+  );
+
+  const confirmReplaceCart = useCallback(() => {
+    if (!pendingCartConflict) return;
+    const { product, quantity } = pendingCartConflict;
+    setCart([
+      {
+        productId: product.id,
+        storeId: product.storeId,
+        vendorUid: product.ownerUid,
+        storeName: product.vendorName,
+        title: product.title,
+        priceKobo: product.priceKobo,
+        quantity: Math.min(product.stock, Math.max(1, quantity)),
+        stock: product.stock,
+        imageUrl: product.imageUrl,
+        visualVariant: product.visualVariant,
+        location: product.location,
+      },
+    ]);
+    setPendingCartConflict(null);
+    pushToast('Cart updated', `Switched cart to ${product.vendorName}.`, 'info');
+  }, [pendingCartConflict, pushToast]);
+
+  const cancelReplaceCart = useCallback(() => setPendingCartConflict(null), []);
+
+  const updateCartQty = useCallback((productId: string, quantity: number) => {
+    setCart((prev) =>
+      quantity <= 0
+        ? prev.filter((i) => i.productId !== productId)
+        : prev.map((i) =>
+            i.productId === productId ? { ...i, quantity: Math.min(i.stock, quantity) } : i
+          )
+    );
+  }, []);
+
+  const removeFromCart = useCallback((productId: string) => {
+    setCart((prev) => prev.filter((i) => i.productId !== productId));
+  }, []);
+
+  const clearCart = useCallback(() => setCart([]), []);
+
+  // Orders & Bookings
+  const placeOrder = useCallback(
+    async (
+      payload: Omit<Order, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>
+    ): Promise<Order> => {
+      const id = createSafeId('ord');
+      const now = new Date().toISOString();
+      const buyerUid = profile?.uid || 'guest_buyer';
+      const order: Order = {
+        ...payload,
+        id,
+        buyerUid,
+        status: 'pending',
+        paymentStatus: payload.paymentMethod === 'pay_on_pickup' ? 'unpaid' : 'pending_verification',
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'orders', id), {
+            ...order,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Order saved locally for preview because store/owner is seed-only:', err);
+        }
+      }
+      setOrders((prev) => [order, ...prev]);
+      setCart([]);
+      setNotifications((prev) => [
+        {
+          id: createSafeId('notif'),
+          userId: buyerUid,
+          type: 'order_received',
+          category: 'orders',
+          title: `Order ${id.slice(-6).toUpperCase()} placed`,
+          body: `Waiting for ${order.storeName} to confirm. Payment status: ${order.paymentStatus.replace('_', ' ')}.`,
+          actionUrl: '/orders',
+          read: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      return order;
+    },
+    [firebaseUser, isDemoMode, profile]
+  );
+
+  const updateOrderStatus = useCallback(
+    async (orderId: string, status: OrderStatus) => {
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'orders', orderId), { status, updatedAt: serverTimestamp() });
+        } catch (err) {
+          console.warn('Order status updated in local state only:', err);
+        }
+      }
+      const now = new Date().toISOString();
+      setOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? { ...o, status, updatedAt: now } : o))
+      );
+      if (isDemoMode) {
+        setNotifications((prev) => [
+          {
+            id: createSafeId('notif'),
+            userId: profile?.uid || 'buyer_demo',
+            type: `order_${status}`,
+            category: 'orders',
+            title: `Order #${orderId.slice(-6).toUpperCase()} ${status}`,
+            body: `Demo update: order status changed to ${status}.`,
+            actionUrl: '/orders',
+            read: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+      }
+      pushToast('Order updated', `Status set to ${status}.`, 'success');
+    },
+    [firebaseUser, isDemoMode, profile?.uid, pushToast]
+  );
+
+  const createBooking = useCallback(
+    async (
+      payload: Omit<Booking, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>
+    ): Promise<Booking> => {
+      const id = createSafeId('bkg');
+      const now = new Date().toISOString();
+      const buyerUid = profile?.uid || 'guest_buyer';
+      const booking: Booking = {
+        ...payload,
+        id,
+        buyerUid,
+        status: 'requested',
+        paymentStatus: 'unpaid',
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'bookings', id), {
+            ...booking,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Booking stored locally because seed provider is preview-only:', err);
+        }
+      }
+      setBookings((prev) => [booking, ...prev]);
+      setNotifications((prev) => [
+        {
+          id: createSafeId('notif'),
+          userId: buyerUid,
+          type: 'booking_requested',
+          category: 'bookings',
+          title: `Booking requested: ${booking.serviceTitle}`,
+          body: `Sent to ${booking.providerName} for ${booking.appointmentSlot}.`,
+          actionUrl: '/bookings',
+          read: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      pushToast('Booking requested', `Sent to ${booking.providerName}.`, 'success');
+      return booking;
+    },
+    [firebaseUser, isDemoMode, profile, pushToast]
+  );
+
+  const updateBookingStatus = useCallback(
+    async (bookingId: string, status: BookingStatus) => {
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'bookings', bookingId), { status, updatedAt: serverTimestamp() });
+        } catch (err) {
+          console.warn('Booking status updated locally:', err);
+        }
+      }
+      const now = new Date().toISOString();
+      setBookings((prev) =>
+        prev.map((b) => (b.id === bookingId ? { ...b, status, updatedAt: now } : b))
+      );
+      if (isDemoMode) {
+        setNotifications((prev) => [
+          {
+            id: createSafeId('notif'),
+            userId: profile?.uid || 'buyer_demo',
+            type: `booking_${status}`,
+            category: 'bookings',
+            title: `Booking ${status}`,
+            body: `Demo update: booking status changed to ${status}.`,
+            actionUrl: '/bookings',
+            read: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+      }
+      pushToast('Booking updated', `Status set to ${status}.`, 'success');
+    },
+    [firebaseUser, isDemoMode, profile?.uid, pushToast]
+  );
+
+  // Vendor Onboarding & Management
+  const myApplication = useMemo(
+    () =>
+      profile
+        ? vendorApplications.find((a) => a.applicantUid === profile.uid) ?? null
+        : null,
+    [profile, vendorApplications]
+  );
+
+  const myStore = useMemo(
+    () =>
+      profile?.storeId
+        ? stores.find((s) => s.id === profile.storeId) ?? null
+        : profile
+          ? stores.find((s) => s.ownerUid === profile.uid) ?? null
+          : null,
+    [profile, stores]
+  );
+
+  const submitVendorApplication = useCallback(
+    async (input: {
+      businessName: string;
+      description: string;
+      category: string;
+      contactPhone: string;
+      contactEmail: string;
+      location: string;
+      kycNote?: string;
+    }) => {
+      if (!profile) {
+        pushToast('Sign in required', 'Create or sign in to an account before applying.', 'warning');
+        return;
+      }
+      const id = createSafeId('app');
+      const now = new Date().toISOString();
+      const application: VendorApplication = {
+        id,
+        applicantUid: profile.uid,
+        ...input,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'vendorApplications', id), {
+            ...application,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `vendorApplications/${id}`);
+        }
+      }
+      setVendorApplications((prev) => [application, ...prev]);
+      setProfile({ ...profile, vendorStatus: 'pending', updatedAt: now });
+      pushToast(
+        'Application submitted',
+        'Awaiting admin review. Public listings stay locked until approved.',
+        'success'
+      );
+    },
+    [firebaseUser, isDemoMode, profile, pushToast]
+  );
+
+  const addVendorProduct = useCallback(
+    async (
+      input: Omit<Product, 'id' | 'storeId' | 'ownerUid' | 'vendorName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>
+    ) => {
+      if (!profile || !myStore || profile.vendorStatus !== 'approved') {
+        pushToast('Approved vendor required', 'Only approved stores can publish listings.', 'error');
+        return;
+      }
+      const id = createSafeId('prod');
+      const now = new Date().toISOString();
+      const product: Product = {
+        ...input,
+        id,
+        storeId: myStore.id,
+        ownerUid: profile.uid,
+        vendorName: myStore.name,
+        rating: 5,
+        reviewCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'products', id), {
+            ...product,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `products/${id}`);
+        }
+      }
+      setProducts((prev) => [product, ...prev]);
+      pushToast('Product listed', product.title, 'success');
+    },
+    [firebaseUser, isDemoMode, myStore, profile, pushToast]
+  );
+
+  const updateVendorProduct = useCallback(
+    async (productId: string, patch: Partial<Product>) => {
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'products', productId), {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Updated product locally:', err);
+        }
+      }
+      setProducts((prev) =>
+        prev.map((p) => (p.id === productId ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p))
+      );
+      pushToast('Product updated', undefined, 'success');
+    },
+    [firebaseUser, isDemoMode, pushToast]
+  );
+
+  const removeVendorProduct = useCallback(
+    async (productId: string) => {
+      setProducts((prev) => prev.filter((p) => p.id !== productId));
+      pushToast('Product removed', undefined, 'info');
+    },
+    [pushToast]
+  );
+
+  const addVendorService = useCallback(
+    async (
+      input: Omit<Service, 'id' | 'storeId' | 'ownerUid' | 'providerName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>
+    ) => {
+      if (!profile || !myStore || profile.vendorStatus !== 'approved') {
+        pushToast('Approved vendor required', 'Only approved stores can publish services.', 'error');
+        return;
+      }
+      const id = createSafeId('srv');
+      const now = new Date().toISOString();
+      const service: Service = {
+        ...input,
+        id,
+        storeId: myStore.id,
+        ownerUid: profile.uid,
+        providerName: myStore.name,
+        rating: 5,
+        reviewCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'services', id), {
+            ...service,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `services/${id}`);
+        }
+      }
+      setServices((prev) => [service, ...prev]);
+      pushToast('Service listed', service.title, 'success');
+    },
+    [firebaseUser, isDemoMode, myStore, profile, pushToast]
+  );
+
+  const updateVendorService = useCallback(
+    async (serviceId: string, patch: Partial<Service>) => {
+      setServices((prev) =>
+        prev.map((s) => (s.id === serviceId ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s))
+      );
+      pushToast('Service updated', undefined, 'success');
+    },
+    [pushToast]
+  );
+
+  const updateStoreSettings = useCallback(
+    async (patch: Partial<Store>) => {
+      if (!myStore) return;
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'stores', myStore.id), {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Updated store settings locally:', err);
+        }
+      }
+      setStores((prev) =>
+        prev.map((s) => (s.id === myStore.id ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s))
+      );
+      pushToast('Store settings saved', undefined, 'success');
+    },
+    [firebaseUser, isDemoMode, myStore, pushToast]
+  );
+
+  // Admin actions
+  const approveVendorApplication = useCallback(
+    async (appId: string, note?: string) => {
+      const app = vendorApplications.find((a) => a.id === appId);
+      if (!app || !isAdminFlag) return;
+      const now = new Date().toISOString();
+      const storeId = createSafeId('store');
+      const newStore: Store = {
+        id: storeId,
+        ownerUid: app.applicantUid,
+        name: app.businessName,
+        description: app.description,
+        category: app.category,
+        location: app.location,
+        verified: true,
+        rating: 5,
+        reviewCount: 0,
+        status: 'active',
+        accentTone: 'blue',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setVendorApplications((prev) =>
+        prev.map((a) => (a.id === appId ? { ...a, status: 'approved', reviewNote: note, updatedAt: now } : a))
+      );
+      setStores((prev) => [newStore, ...prev]);
+      setAuditLogs((prev) => [
+        {
+          id: createSafeId('log'),
+          adminUid: profile?.uid || 'admin',
+          action: 'Approved vendor application',
+          targetPath: `vendorApplications/${appId}`,
+          note: note || `Created store ${newStore.name}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      pushToast('Vendor approved', `${app.businessName} is now active.`, 'success');
+    },
+    [isAdminFlag, profile, pushToast, vendorApplications]
+  );
+
+  const rejectVendorApplication = useCallback(
+    async (appId: string, note?: string) => {
+      const app = vendorApplications.find((a) => a.id === appId);
+      if (!app || !isAdminFlag) return;
+      const now = new Date().toISOString();
+      setVendorApplications((prev) =>
+        prev.map((a) => (a.id === appId ? { ...a, status: 'rejected', reviewNote: note, updatedAt: now } : a))
+      );
+      setAuditLogs((prev) => [
+        {
+          id: createSafeId('log'),
+          adminUid: profile?.uid || 'admin',
+          action: 'Rejected vendor application',
+          targetPath: `vendorApplications/${appId}`,
+          note: note || 'Insufficient KYC information',
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      pushToast('Application rejected', app.businessName, 'info');
+    },
+    [isAdminFlag, profile, pushToast, vendorApplications]
+  );
+
+  const moderateListing = useCallback(
+    async (type: 'product' | 'service', id: string, status: 'active' | 'paused' | 'removed') => {
+      if (!isAdminFlag) return;
+      const now = new Date().toISOString();
+      if (type === 'product') {
+        setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, status, updatedAt: now } : p)));
+      } else {
+        setServices((prev) => prev.map((s) => (s.id === id ? { ...s, status, updatedAt: now } : s)));
+      }
+      setAuditLogs((prev) => [
+        {
+          id: createSafeId('log'),
+          adminUid: profile?.uid || 'admin',
+          action: `Set ${type} status to ${status}`,
+          targetPath: `${type}s/${id}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      pushToast('Listing moderated', `Updated status to ${status}.`, 'info');
+    },
+    [isAdminFlag, profile, pushToast]
+  );
+
+  const submitReport = useCallback(
+    async (targetId: string, targetType: Report['targetType'], reason: string) => {
+      const id = createSafeId('rep');
+      const now = new Date().toISOString();
+      const report: Report = {
+        id,
+        reporterUid: profile?.uid || 'guest',
+        targetId,
+        targetType,
+        reason: reason.trim().slice(0, 400),
+        status: 'open',
+        createdAt: now,
+      };
+      setReports((prev) => [report, ...prev]);
+      pushToast('Report submitted', 'Our moderation team will review it.', 'success');
+    },
+    [profile, pushToast]
+  );
+
+  const resolveReport = useCallback(
+    async (reportId: string, status: Report['status']) => {
+      if (!isAdminFlag) return;
+      setReports((prev) => prev.map((r) => (r.id === reportId ? { ...r, status } : r)));
+      pushToast('Report updated', `Marked as ${status}.`, 'info');
+    },
+    [isAdminFlag, pushToast]
+  );
+
+  const markNotificationRead = useCallback(
+    (id: string) => {
+      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+      if (firebaseUser && !isDemoMode && !id.startsWith('notif_welcome') && !id.startsWith('notif_demo_')) {
+        void updateDoc(doc(db, 'notifications', id), { read: true }).catch(() => {});
+      }
+    },
+    [firebaseUser, isDemoMode]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    const unread = notifications.filter((n) => !n.read);
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    if (firebaseUser && !isDemoMode && unread.length > 0) {
+      const batch = writeBatch(db);
+      unread.forEach((n) => {
+        if (!n.id.startsWith('notif_welcome') && !n.id.startsWith('notif_demo_')) {
+          batch.update(doc(db, 'notifications', n.id), { read: true });
+        }
+      });
+      await batch.commit().catch(() => {});
+    }
+    pushToast('All caught up', 'All notifications marked as read.', 'success');
+  }, [firebaseUser, isDemoMode, notifications, pushToast]);
+
+  const deleteNotification = useCallback(
+    async (id: string) => {
+      setNotifications((prev) => prev.filter((n) => n.id !== id));
+      if (firebaseUser && !isDemoMode && !id.startsWith('notif_welcome') && !id.startsWith('notif_demo_')) {
+        await deleteDoc(doc(db, 'notifications', id)).catch(() => {});
+      }
+    },
+    [firebaseUser, isDemoMode]
+  );
+
+  const loadMoreNotifications = useCallback(() => {
+    setNotificationsLimit((prev) => prev + 25);
+  }, []);
+
+  const updateNotificationPreferences = useCallback(
+    async (patch: Partial<NotificationPreferences>) => {
+      const next: NotificationPreferences = {
+        ...notificationPrefs,
+        ...patch,
+        channels: { ...notificationPrefs.channels, ...(patch.channels || {}) },
+        categories: { ...notificationPrefs.categories, ...(patch.categories || {}) },
+        quietHours: { ...notificationPrefs.quietHours, ...(patch.quietHours || {}) },
+        userId: profile?.uid || notificationPrefs.userId,
+        updatedAt: new Date().toISOString(),
+      };
+      setNotificationPrefs(next);
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'notificationPreferences', firebaseUser.uid), {
+            userId: firebaseUser.uid,
+            channels: next.channels,
+            categories: next.categories,
+            quietHours: next.quietHours,
+            marketingEnabled: next.marketingEnabled,
+            abandonedCartEnabled: next.abandonedCartEnabled,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `notificationPreferences/${firebaseUser.uid}`);
+        }
+      }
+      pushToast('Preferences saved', 'Your notification controls are updated.', 'success');
+    },
+    [firebaseUser, isDemoMode, notificationPrefs, profile?.uid, pushToast]
+  );
+
+  const enablePushOnThisDevice = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    const res = await requestPushPermissionAndGetToken();
+    await refreshPushCapability();
+    if (!res.ok || !res.token) {
+      pushToast('Push setup status', res.message, res.permission === 'granted' ? 'warning' : 'info');
+      return { ok: false, message: res.message };
+    }
+    const { platform, browser } = detectDevicePlatform();
+    const tokenId = `tok_${res.token.slice(-24).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const now = new Date().toISOString();
+    const uid = profile?.uid || 'guest';
+    const tokenDoc: DeviceToken = {
+      id: tokenId,
+      userId: uid,
+      token: res.token,
+      platform,
+      browser,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+      lastUsedAt: now,
+    };
+    if (firebaseUser && !isDemoMode) {
+      await setDoc(doc(db, 'deviceTokens', tokenId), {
+        ...tokenDoc,
+        userId: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        lastUsedAt: serverTimestamp(),
+      });
+    }
+    setDeviceTokens((prev) => [tokenDoc, ...prev.filter((t) => t.id !== tokenId)]);
+    pushToast('Push enabled', `${browser} on ${platform} is registered.`, 'success');
+    return { ok: true, message: res.message };
+  }, [firebaseUser, isDemoMode, profile?.uid, pushToast, refreshPushCapability]);
+
+  const disableDeviceToken = useCallback(
+    async (tokenId: string) => {
+      setDeviceTokens((prev) => prev.map((t) => (t.id === tokenId ? { ...t, isActive: false } : t)));
+      if (firebaseUser && !isDemoMode) {
+        await updateDoc(doc(db, 'deviceTokens', tokenId), {
+          isActive: false,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      pushToast('Device muted', 'Push alerts disabled for this device.', 'info');
+    },
+    [firebaseUser, isDemoMode, pushToast]
+  );
+
+  const removeDeviceToken = useCallback(
+    async (tokenId: string) => {
+      setDeviceTokens((prev) => prev.filter((t) => t.id !== tokenId));
+      if (firebaseUser && !isDemoMode) {
+        await deleteDoc(doc(db, 'deviceTokens', tokenId)).catch(() => {});
+      }
+      pushToast('Device removed', undefined, 'info');
+    },
+    [firebaseUser, isDemoMode, pushToast]
+  );
+
+  const persistInterests = useCallback(
+    async (next: UserInterests) => {
+      setUserInterests(next);
+      if (firebaseUser && !isDemoMode) {
+        await setDoc(doc(db, 'userInterests', firebaseUser.uid), {
+          userId: firebaseUser.uid,
+          favouriteProductCategories: next.favouriteProductCategories.slice(0, 40),
+          favouriteServiceCategories: next.favouriteServiceCategories.slice(0, 40),
+          favouriteStores: next.favouriteStores.slice(0, 100),
+          wishlistProductIds: next.wishlistProductIds.slice(0, 100),
+          locationPreferences: next.locationPreferences.slice(0, 25),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    },
+    [firebaseUser, isDemoMode]
+  );
+
+  const toggleFollowStore = useCallback(
+    async (storeId: string) => {
+      const exists = userInterests.favouriteStores.includes(storeId);
+      const nextStores = exists
+        ? userInterests.favouriteStores.filter((s) => s !== storeId)
+        : [...userInterests.favouriteStores, storeId].slice(0, 100);
+      await persistInterests({
+        ...userInterests,
+        userId: profile?.uid || userInterests.userId,
+        favouriteStores: nextStores,
+        updatedAt: new Date().toISOString(),
+      });
+      pushToast(exists ? 'Store unfollowed' : 'Store followed', exists ? undefined : 'You will be alerted about new listings.', 'info');
+    },
+    [persistInterests, profile?.uid, pushToast, userInterests]
+  );
+
+  const toggleFavouriteCategory = useCallback(
+    async (type: 'product' | 'service', slug: string) => {
+      const key = type === 'product' ? 'favouriteProductCategories' : 'favouriteServiceCategories';
+      const current = userInterests[key];
+      const exists = current.includes(slug);
+      const nextList = exists ? current.filter((c) => c !== slug) : [...current, slug].slice(0, 40);
+      await persistInterests({
+        ...userInterests,
+        userId: profile?.uid || userInterests.userId,
+        [key]: nextList,
+        updatedAt: new Date().toISOString(),
+      });
+    },
+    [persistInterests, profile?.uid, userInterests]
+  );
+
+  const toggleLocationInterest = useCallback(
+    async (loc: string) => {
+      const exists = userInterests.locationPreferences.includes(loc);
+      const nextLocs = exists
+        ? userInterests.locationPreferences.filter((l) => l !== loc)
+        : [...userInterests.locationPreferences, loc].slice(0, 25);
+      await persistInterests({
+        ...userInterests,
+        userId: profile?.uid || userInterests.userId,
+        locationPreferences: nextLocs,
+        updatedAt: new Date().toISOString(),
+      });
+    },
+    [persistInterests, profile?.uid, userInterests]
+  );
+
+  // Messaging actions
+  const startOrOpenConversation = useCallback(
+    async (input: {
+      storeId: string;
+      vendorUid: string;
+      storeName: string;
+      listingTitle?: string;
+      listingUrl?: string;
+    }): Promise<string> => {
+      const buyerUid = profile?.uid || 'guest_buyer';
+      const existing = conversations.find(
+        (c) => c.storeId === input.storeId && c.buyerUid === buyerUid
+      );
+      if (existing) return existing.id;
+
+      const convId = createSafeId('conv');
+      const now = new Date().toISOString();
+      const conv: Conversation = {
+        id: convId,
+        buyerUid,
+        buyerName: profile?.displayName || 'Buyer',
+        vendorUid: input.vendorUid,
+        storeId: input.storeId,
+        storeName: input.storeName,
+        listingTitle: input.listingTitle,
+        listingUrl: input.listingUrl,
+        buyerUnreadCount: 0,
+        vendorUnreadCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'conversations', convId), {
+            ...conv,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Conversation started locally because store/vendor is seed-only:', err);
+        }
+      }
+      setConversations((prev) => [conv, ...prev]);
+      return convId;
+    },
+    [conversations, firebaseUser, isDemoMode, profile]
+  );
+
+  const sendMessage = useCallback(
+    async (conversationId: string, text: string) => {
+      const clean = text.trim().slice(0, 1000);
+      if (!clean || !profile) return;
+      const conv = conversations.find((c) => c.id === conversationId);
+      if (!conv) return;
+      const isBuyer = profile.uid === conv.buyerUid;
+      const now = new Date().toISOString();
+      const msgId = createSafeId('msg');
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'conversations', conversationId, 'messages', msgId), {
+            id: msgId,
+            senderUid: profile.uid,
+            senderName: profile.displayName.slice(0, 100),
+            text: clean,
+            createdAt: serverTimestamp(),
+          });
+          await updateDoc(doc(db, 'conversations', conversationId), {
+            lastMessageText: clean.slice(0, 240),
+            lastSenderUid: profile.uid,
+            buyerUnreadCount: isBuyer ? 0 : conv.buyerUnreadCount + 1,
+            vendorUnreadCount: isBuyer ? conv.vendorUnreadCount + 1 : 0,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Message saved locally in preview:', err);
+        }
+      }
+
+      setConversations((prev) =>
+        prev
+          .map((c) =>
+            c.id === conversationId
+              ? {
+                  ...c,
+                  lastMessageText: clean.slice(0, 240),
+                  lastSenderUid: profile.uid,
+                  buyerUnreadCount: isBuyer ? 0 : c.buyerUnreadCount + 1,
+                  vendorUnreadCount: isBuyer ? c.vendorUnreadCount + 1 : 0,
+                  updatedAt: now,
+                }
+              : c
+          )
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      );
+    },
+    [conversations, firebaseUser, isDemoMode, profile]
+  );
+
+  const markConversationRead = useCallback(
+    async (conversationId: string) => {
+      if (!profile) return;
+      const conv = conversations.find((c) => c.id === conversationId);
+      if (!conv) return;
+      const isBuyer = profile.uid === conv.buyerUid;
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conversationId
+            ? {
+                ...c,
+                buyerUnreadCount: isBuyer ? 0 : c.buyerUnreadCount,
+                vendorUnreadCount: isBuyer ? c.vendorUnreadCount : 0,
+              }
+            : c
+        )
+      );
+      if (firebaseUser && !isDemoMode) {
+        await updateDoc(doc(db, 'conversations', conversationId), {
+          [isBuyer ? 'buyerUnreadCount' : 'vendorUnreadCount']: 0,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    },
+    [conversations, firebaseUser, isDemoMode, profile]
+  );
+
+  // YardPlug Promote
+  const submitPromotion = useCallback(
+    async (input: { listingTitle: string; budgetKobo: number; durationDays: number }) => {
+      if (!profile || !myStore) {
+        pushToast('Approved store required', 'Open or connect your store before submitting promotions.', 'warning');
+        return;
+      }
+      const id = createSafeId('promo');
+      const now = new Date().toISOString();
+      const promo: Promotion = {
+        id,
+        storeId: myStore.id,
+        vendorUid: profile.uid,
+        storeName: myStore.name,
+        listingTitle: input.listingTitle.trim().slice(0, 120),
+        budgetKobo: Math.max(0, Math.round(input.budgetKobo)),
+        durationDays: Math.max(1, Math.min(365, Math.round(input.durationDays))),
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+        await setDoc(doc(db, 'promotions', id), {
+          ...promo,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      setPromotions((prev) => [promo, ...prev]);
+      if (isDemoMode) {
+        setNotifications((prev) => [
+          {
+            id: createSafeId('notif'),
+            userId: profile.uid,
+            type: 'promo_submitted',
+            category: 'promotions',
+            title: 'Promotion submitted for review',
+            body: `"${promo.listingTitle}" is pending admin review in YardPlug Promote.`,
+            actionUrl: '/sell',
+            read: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+      }
+      pushToast('Promotion submitted', 'Awaiting YardPlug admin review.', 'success');
+    },
+    [firebaseUser, isDemoMode, myStore, profile, pushToast]
+  );
+
+  const updatePromotionStatus = useCallback(
+    async (promoId: string, status: PromotionStatus, rejectionReason?: string) => {
+      if (!isAdminFlag) return;
+      const now = new Date().toISOString();
+      if (firebaseUser && !isDemoMode) {
+        await updateDoc(doc(db, 'promotions', promoId), {
+          status,
+          rejectionReason: (rejectionReason || '').slice(0, 300),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      setPromotions((prev) =>
+        prev.map((p) => (p.id === promoId ? { ...p, status, rejectionReason, updatedAt: now } : p))
+      );
+      setAuditLogs((prev) => [
+        {
+          id: createSafeId('log'),
+          adminUid: profile?.uid || 'admin',
+          action: `Set promotion status to ${status}`,
+          targetPath: `promotions/${promoId}`,
+          note: rejectionReason,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      pushToast('Promotion updated', `Status set to ${status}.`, 'success');
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, profile?.uid, pushToast]
+  );
+
+  // Admin Campaigns
+  const createNotificationCampaign = useCallback(
+    async (input: {
+      title: string;
+      message: string;
+      audience: CampaignAudience;
+      targetValue?: string;
+      actionUrl?: string;
+      scheduledAt?: string;
+    }) => {
+      if (!isAdminFlag || !profile) return;
+      const id = createSafeId('camp');
+      const now = new Date().toISOString();
+      const status: NotificationCampaign['status'] = input.scheduledAt ? 'scheduled' : 'draft';
+      const campaign: NotificationCampaign = {
+        id,
+        title: input.title.trim().slice(0, 120),
+        message: input.message.trim().slice(0, 300),
+        audience: input.audience,
+        targetValue: input.targetValue?.trim() || undefined,
+        actionUrl: input.actionUrl?.trim() || '/explore',
+        status,
+        scheduledAt: input.scheduledAt || undefined,
+        createdBy: profile.uid,
+        createdAt: now,
+      };
+      if (firebaseUser && !isDemoMode) {
+        const fsDoc: Record<string, unknown> = {
+          id,
+          title: campaign.title,
+          message: campaign.message,
+          audience: campaign.audience,
+          status: campaign.status,
+          createdBy: profile.uid,
+          createdAt: serverTimestamp(),
+        };
+        if (campaign.targetValue) fsDoc.targetValue = campaign.targetValue;
+        if (campaign.actionUrl) fsDoc.actionUrl = campaign.actionUrl;
+        if (campaign.scheduledAt) {
+          const parsed = new Date(campaign.scheduledAt);
+          if (!Number.isNaN(parsed.getTime())) {
+            fsDoc.scheduledAt = Timestamp.fromDate(parsed);
+          }
+        }
+        await setDoc(doc(db, 'notificationCampaigns', id), fsDoc);
+      }
+      setCampaigns((prev) => [campaign, ...prev]);
+      setAuditLogs((prev) => [
+        {
+          id: createSafeId('log'),
+          adminUid: profile.uid,
+          action: status === 'scheduled' ? 'Scheduled notification campaign' : 'Created campaign draft',
+          targetPath: `notificationCampaigns/${id}`,
+          note: `${campaign.audience}: ${campaign.title}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      pushToast(
+        status === 'scheduled' ? 'Campaign scheduled' : 'Campaign draft saved',
+        'Scheduled campaigns are dispatched by the deployed Cloud Functions scheduler.',
+        'success'
+      );
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, profile, pushToast]
+  );
+
+  const cancelNotificationCampaign = useCallback(
+    async (campaignId: string) => {
+      if (!isAdminFlag) return;
+      if (firebaseUser && !isDemoMode) {
+        await updateDoc(doc(db, 'notificationCampaigns', campaignId), {
+          status: 'cancelled',
+        }).catch(() => {});
+      }
+      setCampaigns((prev) => prev.map((c) => (c.id === campaignId ? { ...c, status: 'cancelled' } : c)));
+      pushToast('Campaign cancelled', undefined, 'info');
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast]
+  );
+
+  const previewNotificationCampaign = useCallback(
+    (campaignId: string) => {
+      const camp = campaigns.find((c) => c.id === campaignId);
+      if (!camp) return;
+      setNotifications((prev) => [
+        {
+          id: createSafeId('notif'),
+          userId: profile?.uid || 'admin',
+          type: 'admin_campaign_preview',
+          category: 'promotions',
+          title: `[Preview] ${camp.title}`,
+          body: camp.message,
+          actionUrl: camp.actionUrl || '/explore',
+          read: false,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      pushToast('Preview added', 'Check your Notification Centre to inspect how this alert renders.', 'info');
+    },
+    [campaigns, profile?.uid, pushToast]
+  );
+
+  const cartCount = useMemo(() => cart.reduce((acc, i) => acc + i.quantity, 0), [cart]);
+  const cartSubtotalKobo = useMemo(
+    () => cart.reduce((acc, i) => acc + i.priceKobo * i.quantity, 0),
+    [cart]
+  );
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+  const unreadMessagesCount = useMemo(() => {
+    if (!profile) return 0;
+    return conversations.reduce((acc, c) => {
+      if (c.buyerUid === profile.uid) return acc + c.buyerUnreadCount;
+      if (c.vendorUid === profile.uid) return acc + c.vendorUnreadCount;
+      return acc;
+    }, 0);
+  }, [conversations, profile]);
+
+  const value: MarketplaceContextValue = {
+    authReady,
+    firebaseUser,
+    profile,
+    isDemoMode,
+    isAdmin: isAdminFlag,
+    signInWithGoogle,
+    signInWithEmail,
+    registerWithEmail,
+    resetPassword,
+    resendVerification,
+    logout,
+    enableDemoMode,
+    updateUserProfile,
+    location,
+    setLocation,
+    notifications,
+    notificationsLoading,
+    notificationsError,
+    hasMoreNotifications,
+    loadMoreNotifications,
+    unreadCount,
+    markNotificationRead,
+    markAllNotificationsRead,
+    deleteNotification,
+    notificationPrefs,
+    updateNotificationPreferences,
+    pushCapability,
+    refreshPushCapability,
+    deviceTokens,
+    enablePushOnThisDevice,
+    disableDeviceToken,
+    removeDeviceToken,
+    userInterests,
+    toggleFollowStore,
+    toggleFavouriteCategory,
+    toggleLocationInterest,
+    conversations,
+    unreadMessagesCount,
+    startOrOpenConversation,
+    sendMessage,
+    markConversationRead,
+    promotions,
+    submitPromotion,
+    updatePromotionStatus,
+    campaigns,
+    deliveryLogs,
+    notificationJobs,
+    createNotificationCampaign,
+    cancelNotificationCampaign,
+    previewNotificationCampaign,
+    categories,
+    stores,
+    products,
+    services,
+    reviews,
+    favorites,
+    toggleFavorite,
+    addReview,
+    cart,
+    cartCount,
+    cartStoreId: cart[0]?.storeId ?? null,
+    cartStoreName: cart[0]?.storeName ?? null,
+    cartSubtotalKobo,
+    addToCart,
+    updateCartQty,
+    removeFromCart,
+    clearCart,
+    pendingCartConflict,
+    confirmReplaceCart,
+    cancelReplaceCart,
+    orders,
+    bookings,
+    placeOrder,
+    updateOrderStatus,
+    createBooking,
+    updateBookingStatus,
+    vendorApplications,
+    myApplication,
+    myStore,
+    submitVendorApplication,
+    addVendorProduct,
+    updateVendorProduct,
+    removeVendorProduct,
+    addVendorService,
+    updateVendorService,
+    updateStoreSettings,
+    reports,
+    auditLogs,
+    approveVendorApplication,
+    rejectVendorApplication,
+    moderateListing,
+    submitReport,
+    resolveReport,
+    toasts,
+    pushToast,
+    dismissToast,
+  };
+
+  return (
+    <MarketplaceContext.Provider value={value}>
+      {children}
+    </MarketplaceContext.Provider>
+  );
+};
+
+export function useMarketplace(): MarketplaceContextValue {
+  const ctx = useContext(MarketplaceContext);
+  if (!ctx) {
+    throw new Error('useMarketplace must be used inside MarketplaceProvider');
+  }
+  return ctx;
+}

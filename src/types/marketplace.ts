@@ -1,0 +1,368 @@
+export type VendorStatus = 'none' | 'pending' | 'approved' | 'rejected';
+export type ListingStatus = 'active' | 'draft' | 'paused' | 'removed';
+export type OrderStatus = 'pending' | 'accepted' | 'preparing' | 'ready' | 'dispatched' | 'completed' | 'cancelled' | 'rejected';
+export type BookingStatus = 'requested' | 'confirmed' | 'rescheduled' | 'completed' | 'cancelled' | 'rejected';
+export type PaymentMethod = 'flutterwave_pending' | 'pay_on_pickup';
+export type PaymentStatus = 'unpaid' | 'pending_verification' | 'verified';
+export type FulfillmentType = 'delivery' | 'pickup';
+export type CategorySlug =
+  | 'all'
+  | 'fashion'
+  | 'food'
+  | 'electronics'
+  | 'beauty'
+  | 'accessories'
+  | 'groceries'
+  | 'education'
+  | 'home-essentials';
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  phone?: string;
+  location?: string;
+  avatarUrl?: string;
+  vendorStatus: VendorStatus;
+  storeId?: string;
+  favoriteIds?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VendorApplication {
+  id: string;
+  applicantUid: string;
+  businessName: string;
+  description: string;
+  category: string;
+  contactPhone: string;
+  contactEmail: string;
+  location: string;
+  logoUrl?: string;
+  kycNote?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Store {
+  id: string;
+  ownerUid: string;
+  name: string;
+  description?: string;
+  category: string;
+  location: string;
+  logoUrl?: string;
+  verified: boolean;
+  rating: number;
+  reviewCount: number;
+  status: 'active' | 'suspended';
+  accentTone?: 'blue' | 'lime' | 'charcoal' | 'slate';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  slug: CategorySlug;
+  type: 'product' | 'service' | 'both';
+  sortOrder: number;
+}
+
+export interface Product {
+  id: string;
+  storeId: string;
+  ownerUid: string;
+  vendorName: string;
+  title: string;
+  description: string;
+  category: CategorySlug;
+  priceKobo: number;
+  compareAtPriceKobo?: number;
+  stock: number;
+  location: string;
+  imageUrl?: string;
+  gallery?: string[];
+  rating: number;
+  reviewCount: number;
+  status: ListingStatus;
+  visualVariant?: 'apparel' | 'leather' | 'food' | 'audio' | 'groceries' | 'books' | 'home' | 'beauty';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Service {
+  id: string;
+  storeId: string;
+  ownerUid: string;
+  providerName: string;
+  title: string;
+  description: string;
+  category: CategorySlug;
+  startingPriceKobo: number;
+  durationMinutes: number;
+  location: string;
+  imageUrl?: string;
+  availableSlots: string[];
+  rating: number;
+  reviewCount: number;
+  status: ListingStatus;
+  visualVariant?: 'braids' | 'barber' | 'makeup' | 'photo' | 'laundry' | 'repair' | 'tailor' | 'lashes';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CartItem {
+  productId: string;
+  storeId: string;
+  vendorUid: string;
+  storeName: string;
+  title: string;
+  priceKobo: number;
+  quantity: number;
+  stock: number;
+  imageUrl?: string;
+  visualVariant?: Product['visualVariant'];
+  location: string;
+}
+
+export interface Order {
+  id: string;
+  buyerUid: string;
+  vendorUid: string;
+  storeId: string;
+  storeName: string;
+  fulfillment: FulfillmentType;
+  deliveryAddress?: string;
+  customerName: string;
+  customerPhone: string;
+  subtotalKobo: number;
+  deliveryFeeKobo: number;
+  totalKobo: number;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  status: OrderStatus;
+  itemsCount: number;
+  itemsSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Booking {
+  id: string;
+  buyerUid: string;
+  vendorUid: string;
+  storeId: string;
+  serviceId: string;
+  serviceTitle: string;
+  providerName: string;
+  customerName: string;
+  customerPhone: string;
+  appointmentSlot: string;
+  note?: string;
+  priceKobo: number;
+  paymentStatus: PaymentStatus;
+  status: BookingStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Review {
+  id: string;
+  targetId: string;
+  targetType: 'product' | 'service' | 'store';
+  authorUid: string;
+  authorName: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+}
+
+export type NotificationCategory = 'orders' | 'bookings' | 'messages' | 'updates' | 'promotions';
+
+export interface AppNotification {
+  id: string;
+  userId: string;
+  type?: string;
+  category?: NotificationCategory;
+  title: string;
+  body: string;
+  actionUrl?: string;
+  sourceEventId?: string;
+  read: boolean;
+  createdAt: string;
+  expiresAt?: string;
+}
+
+export interface NotificationChannels {
+  inApp: boolean;
+  push: boolean;
+  email: boolean;
+}
+
+export interface NotificationCategoryPrefs {
+  orders: boolean;
+  bookings: boolean;
+  messages: boolean;
+  updates: boolean;
+  promotions: boolean;
+}
+
+export interface QuietHoursPrefs {
+  enabled: boolean;
+  startHour: number; // 0-23 (WAT)
+  endHour: number;   // 0-23 (WAT)
+}
+
+export interface NotificationPreferences {
+  userId: string;
+  channels: NotificationChannels;
+  categories: NotificationCategoryPrefs;
+  quietHours: QuietHoursPrefs;
+  marketingEnabled: boolean;
+  abandonedCartEnabled: boolean;
+  updatedAt: string;
+}
+
+export interface DeviceToken {
+  id: string;
+  userId: string;
+  token: string;
+  platform: string;
+  browser: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt?: string;
+}
+
+export interface UserInterests {
+  userId: string;
+  favouriteProductCategories: string[];
+  favouriteServiceCategories: string[];
+  favouriteStores: string[];
+  wishlistProductIds: string[];
+  locationPreferences: string[];
+  updatedAt: string;
+}
+
+export type NotificationJobStatus = 'pending' | 'processing' | 'sent' | 'cancelled' | 'failed';
+
+export interface NotificationJob {
+  id: string;
+  userId: string;
+  type: string;
+  referenceId: string;
+  scheduledAt: string;
+  status: NotificationJobStatus;
+  attempts: number;
+  lastError?: string;
+  createdAt: string;
+  processedAt?: string;
+}
+
+export type CampaignAudience = 'all_buyers' | 'all_sellers' | 'all_users' | 'category' | 'location';
+export type CampaignStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'cancelled' | 'failed';
+
+export interface NotificationCampaign {
+  id: string;
+  title: string;
+  message: string;
+  audience: CampaignAudience;
+  targetValue?: string;
+  actionUrl?: string;
+  status: CampaignStatus;
+  scheduledAt?: string;
+  sentAt?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface NotificationDeliveryLog {
+  id: string;
+  notificationId: string;
+  userId: string;
+  channel: 'in_app' | 'push' | 'email';
+  status: 'queued' | 'sent' | 'skipped' | 'failed';
+  providerResponse?: string;
+  createdAt: string;
+}
+
+export interface Conversation {
+  id: string;
+  buyerUid: string;
+  buyerName: string;
+  vendorUid: string;
+  storeId: string;
+  storeName: string;
+  listingTitle?: string;
+  listingUrl?: string;
+  lastMessageText?: string;
+  lastSenderUid?: string;
+  buyerUnreadCount: number;
+  vendorUnreadCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  text: string;
+  createdAt: string;
+}
+
+export type PromotionStatus = 'pending' | 'approved' | 'rejected' | 'active' | 'ended';
+
+export interface Promotion {
+  id: string;
+  storeId: string;
+  vendorUid: string;
+  storeName: string;
+  listingTitle: string;
+  budgetKobo: number;
+  durationDays: number;
+  status: PromotionStatus;
+  rejectionReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CartSnapshot {
+  userId: string;
+  storeId?: string;
+  itemsCount: number;
+  subtotalKobo: number;
+  status: 'active' | 'completed' | 'cleared';
+  updatedAt: string;
+}
+
+export interface Report {
+  id: string;
+  reporterUid: string;
+  targetId: string;
+  targetType: 'product' | 'service' | 'store' | 'order' | 'booking';
+  reason: string;
+  status: 'open' | 'reviewed' | 'resolved';
+  createdAt: string;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  adminUid: string;
+  action: string;
+  targetPath: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface ToastMessage {
+  id: string;
+  title: string;
+  description?: string;
+  tone: 'info' | 'success' | 'warning' | 'error';
+}

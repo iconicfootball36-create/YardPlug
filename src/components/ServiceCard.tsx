@@ -1,0 +1,76 @@
+import React from 'react';
+import { Link } from 'react-router-dom';
+import { Heart, MapPin, Star } from 'lucide-react';
+import { Service } from '../types/marketplace';
+import { categoryLabel, formatNaira } from '../utils/format';
+import { ListingVisual } from './ListingVisual';
+
+interface ServiceCardProps {
+  service: Service;
+  isFavorite: boolean;
+  onToggleFavorite: (id: string) => void;
+}
+
+export const ServiceCard: React.FC<ServiceCardProps> = ({
+  service,
+  isFavorite,
+  onToggleFavorite,
+}) => {
+  return (
+    <article className="group flex flex-col bg-white rounded-2xl border border-slate-200/80 overflow-hidden transition-transform duration-200 hover:-translate-y-0.5">
+      <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100">
+        <Link to={`/services/${service.id}`} className="block w-full h-full">
+          <ListingVisual
+            src={service.imageUrl}
+            alt={service.title}
+            variant={service.visualVariant}
+            className="transition-transform duration-300 group-hover:scale-[1.03]"
+          />
+        </Link>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            onToggleFavorite(service.id);
+          }}
+          aria-label={isFavorite ? 'Remove from favourites' : 'Save to favourites'}
+          className="absolute top-2.5 right-2.5 w-9 h-9 rounded-full bg-white/95 border border-slate-200/70 flex items-center justify-center text-[#172C35] hover:bg-white transition-colors"
+        >
+          <Heart
+            className={`w-4 h-4 ${isFavorite ? 'fill-[#2457D6] text-[#2457D6]' : 'text-[#172C35]'}`}
+          />
+        </button>
+      </div>
+
+      <div className="flex flex-col flex-1 p-3.5 sm:p-4">
+        <p className="text-[11px] font-medium text-slate-500 truncate">
+          {categoryLabel(service.category)} · {service.providerName}
+        </p>
+        <Link
+          to={`/services/${service.id}`}
+          className="mt-1 text-sm sm:text-[15px] font-semibold text-[#172C35] leading-snug line-clamp-2 hover:text-[#2457D6] transition-colors"
+        >
+          {service.title}
+        </Link>
+        <div className="mt-auto pt-3 flex items-end justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[11px] text-slate-500">From</p>
+            <p className="text-[15px] sm:text-base font-bold text-[#172C35] tabular-nums">
+              {formatNaira(service.startingPriceKobo)}
+            </p>
+          </div>
+          <div className="text-right shrink-0">
+            <p className="inline-flex items-center gap-1 text-xs font-semibold text-[#172C35] tabular-nums">
+              <Star className="w-3.5 h-3.5 fill-[#B8E34A] text-[#172C35]" />
+              {service.rating.toFixed(1)}
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500 inline-flex items-center justify-end gap-1 max-w-[120px] truncate">
+              <MapPin className="w-3 h-3 shrink-0" />
+              <span className="truncate">{service.location}</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+};

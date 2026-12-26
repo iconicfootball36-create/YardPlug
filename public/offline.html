@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Offline — YardPlug</title>
+    <meta name="theme-color" content="#2457D6" />
+    <style>
+      body {
+        margin: 0;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        background: #F5F7FA;
+        color: #172C35;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        box-sizing: border-box;
+      }
+      .card {
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 20px;
+        padding: 32px;
+        max-width: 400px;
+        width: 100%;
+        text-align: center;
+      }
+      .mark {
+        width: 56px;
+        height: 56px;
+        border-radius: 16px;
+        background: #2457D6;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 20px;
+      }
+      h1 {
+        font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+        font-size: 22px;
+        margin: 0 0 8px;
+      }
+      p {
+        font-size: 14px;
+        line-height: 1.5;
+        color: #475569;
+        margin: 0 0 24px;
+      }
+      button {
+        width: 100%;
+        background: #2457D6;
+        color: #FFFFFF;
+        border: none;
+        border-radius: 12px;
+        padding: 12px 20px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="mark">
+        <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+          <path d="M8 9L16 18L24 9" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M16 18V25" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round"/>
+          <circle cx="24" cy="9" r="2.5" fill="#B8E34A"/>
+        </svg>
+      </div>
+      <h1>You are offline</h1>
+      <p>YardPlug needs an internet connection to load live listings, orders, and bookings. Reconnect and try again.</p>
+      <button onclick="window.location.reload()">Try Again</button>
+    </main>
+  </body>
+</html>
