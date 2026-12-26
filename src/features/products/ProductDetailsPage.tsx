@@ -185,21 +185,26 @@ export const ProductDetailsPage: React.FC = () => {
             </div>
 
             <div className="space-y-3 py-3 border-y border-slate-100">
-              <div className="flex items-center gap-3">
+              <Link
+                to={`/stores/${product.storeId}`}
+                className="flex items-center gap-3 group rounded-xl p-1 -m-1 hover:bg-slate-50 transition-colors"
+              >
                 <div className="w-10 h-10 rounded-xl bg-[#172C35] text-white text-xs font-bold flex items-center justify-center shrink-0">
                   {product.vendorName.slice(0, 2).toUpperCase()}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold text-[#172C35] inline-flex items-center gap-1">
-                    <span className="truncate">{product.vendorName}</span>
-                    {isVerifiedVendor && <VerifiedBlueTick size="sm" />}
-                  </p>
-                  <p className="text-xs text-slate-500 inline-flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-extrabold text-[#172C35] group-hover:text-[#2457D6] truncate">
+                      {product.vendorName}
+                    </span>
+                    {isVerifiedVendor && <VerifiedBlueTick showLabel size="md" />}
+                  </div>
+                  <p className="text-xs text-slate-500 inline-flex items-center gap-1 mt-0.5">
                     <MapPin className="w-3 h-3" />
-                    {product.location} · ★ {product.rating.toFixed(1)} ({product.reviewCount})
+                    {product.location} · ★ {product.rating.toFixed(1)} ({product.reviewCount}) · View store
                   </p>
                 </div>
-              </div>
+              </Link>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -226,7 +231,7 @@ export const ProductDetailsPage: React.FC = () => {
                       listingTitle: product.title,
                       listingUrl: `/products/${product.id}`,
                     });
-                    navigate(`/messages/${convId}`);
+                    if (convId) navigate(`/messages/${convId}`);
                   }}
                   className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center justify-center gap-1.5 hover:bg-slate-50"
                 >

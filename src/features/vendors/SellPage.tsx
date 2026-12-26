@@ -1604,7 +1604,7 @@ export const SellPage: React.FC = () => {
           <div className="flex items-center gap-2 flex-wrap">
             <p className="text-xs font-semibold text-[#2457D6]">Vendor Dashboard</p>
             {myStore.verified ? (
-              <VerifiedBlueTick showLabel size="sm" />
+              <VerifiedBlueTick showLabel size="md" />
             ) : (
               <>
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 px-2.5 py-0.5 text-[11px] font-semibold">

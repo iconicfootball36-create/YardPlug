@@ -116,8 +116,15 @@ export const ServiceDetailsPage: React.FC = () => {
           <div className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <p className="text-xs font-medium text-slate-500">
-                  {categoryLabel(service.category)} · {service.providerName}
+                <p className="text-xs font-medium text-slate-500 inline-flex flex-wrap items-center gap-1.5">
+                  <span>{categoryLabel(service.category)} ·</span>
+                  <Link
+                    to={`/stores/${service.storeId}`}
+                    className="font-bold text-[#172C35] hover:text-[#2457D6] inline-flex items-center gap-1.5"
+                  >
+                    {service.providerName}
+                    {isVerifiedVendor && <VerifiedBlueTick size="sm" />}
+                  </Link>
                 </p>
                 <h1 className="mt-1 text-2xl font-extrabold text-[#172C35]">{service.title}</h1>
               </div>
@@ -144,7 +151,7 @@ export const ServiceDetailsPage: React.FC = () => {
                 <MapPin className="w-4 h-4 text-[#2457D6]" />
                 {service.location}
               </span>
-              {isVerifiedVendor && <VerifiedBlueTick showLabel size="sm" />}
+              {isVerifiedVendor && <VerifiedBlueTick showLabel size="md" />}
             </div>
 
             <p className="text-sm text-slate-600 leading-relaxed">{service.description}</p>
@@ -175,7 +182,7 @@ export const ServiceDetailsPage: React.FC = () => {
                     listingTitle: service.title,
                     listingUrl: `/services/${service.id}`,
                   });
-                  navigate(`/messages/${convId}`);
+                  if (convId) navigate(`/messages/${convId}`);
                 }}
                 className="min-h-[40px] px-4 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50"
               >

@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { ArrowLeft, MessageSquare, Send } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
+import { VerifiedBlueTick } from '../../components/VerificationBadge';
 import { db } from '../../lib/firebase';
-import { ChatMessage } from '../../types/marketplace';
+import { ChatMessage, Conversation } from '../../types/marketplace';
+import { createSafeId } from '../../utils/format';
 import { formatRelativeTime, toIsoString } from '../../utils/time';
 
 export const MessagesPage: React.FC = () => {
@@ -16,63 +18,155 @@ export const MessagesPage: React.FC = () => {
     profile,
     firebaseUser,
     isDemoMode,
+    stores,
     conversations,
+    conversationsLoading,
     sendMessage,
     markConversationRead,
   } = useMarketplace();
 
+  const verifiedStoreIds = useMemo(
+    () => new Set(stores.filter((s) => s.verified).map((s) => s.id)),
+    [stores]
+  );
+
+  const [fallbackConv, setFallbackConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [pendingByConv, setPendingByConv] = useState<Record<string, ChatMessage[]>>({});
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [localDemoMessages, setLocalDemoMessages] = useState<Record<string, ChatMessage[]>>({});
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  const activeConv = conversations.find((c) => c.id === conversationId) ?? null;
+  const currentUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile?.uid || '';
+
+  const convFromList = conversations.find((c) => c.id === conversationId) ?? null;
+  const activeConv =
+    convFromList ??
+    (fallbackConv && fallbackConv.id === conversationId ? fallbackConv : null);
+
+  const activeConvUnread =
+    activeConv && currentUid
+      ? currentUid === activeConv.buyerUid
+        ? activeConv.buyerUnreadCount
+        : activeConv.vendorUnreadCount
+      : 0;
+
+  // Fallback listener for direct /messages/:conversationId refresh or >60 conversations
+  useEffect(() => {
+    setFallbackConv(null);
+    if (!conversationId || !firebaseUser || isDemoMode || convFromList) return;
+    const unsub = onSnapshot(
+      doc(db, 'conversations', conversationId),
+      (snap) => {
+        if (!snap.exists()) {
+          setFallbackConv(null);
+          return;
+        }
+        const data = snap.data() as Record<string, unknown>;
+        setFallbackConv({
+          id: snap.id,
+          buyerUid: String(data.buyerUid || ''),
+          buyerName: String(data.buyerName || 'Buyer'),
+          vendorUid: String(data.vendorUid || ''),
+          storeId: String(data.storeId || ''),
+          storeName: String(data.storeName || 'Store'),
+          listingTitle: data.listingTitle ? String(data.listingTitle) : undefined,
+          listingUrl: data.listingUrl ? String(data.listingUrl) : undefined,
+          lastMessageText: data.lastMessageText ? String(data.lastMessageText) : undefined,
+          lastSenderUid: data.lastSenderUid ? String(data.lastSenderUid) : undefined,
+          buyerUnreadCount: Math.max(0, Math.trunc(Number(data.buyerUnreadCount || 0))),
+          vendorUnreadCount: Math.max(0, Math.trunc(Number(data.vendorUnreadCount || 0))),
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        });
+      },
+      (err) => {
+        console.warn('Direct conversation listener error:', err);
+      }
+    );
+    return unsub;
+  }, [convFromList, conversationId, firebaseUser, isDemoMode]);
 
   useEffect(() => {
-    if (!conversationId || !profile) return;
+    if (!conversationId || !currentUid || activeConvUnread <= 0) return;
     void markConversationRead(conversationId);
-  }, [conversationId, markConversationRead, profile]);
+  }, [activeConvUnread, conversationId, currentUid, markConversationRead]);
 
   useEffect(() => {
+    setMessagesError(null);
+    setSendError(null);
     if (!conversationId) {
       setMessages([]);
       return;
     }
     if (!firebaseUser || isDemoMode) {
-      setMessages(localDemoMessages[conversationId] || []);
       return;
     }
     const unsub = onSnapshot(
       query(
         collection(db, 'conversations', conversationId, 'messages'),
-        orderBy('createdAt', 'asc'),
+        orderBy('createdAt', 'desc'),
         limit(100)
       ),
       (snap) => {
-        setMessages(
-          snap.docs.map((d) => {
-            const data = d.data() as Record<string, unknown>;
-            return {
-              id: d.id,
-              senderUid: String(data.senderUid || ''),
-              senderName: String(data.senderName || 'User'),
-              text: String(data.text || ''),
-              createdAt: toIsoString(data.createdAt),
-            };
-          })
+        setMessagesError(null);
+        const docsNewestFirst = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            senderUid: String(data.senderUid || ''),
+            senderName: String(data.senderName || 'User'),
+            text: String(data.text || ''),
+            createdAt: toIsoString(data.createdAt),
+            hasPendingTimestamp: !data.createdAt,
+          };
+        });
+        // Reverse confirmed docs so oldest is top and newest is bottom; keep pending serverTimestamps at bottom
+        const confirmed = docsNewestFirst.filter((m) => !m.hasPendingTimestamp).reverse();
+        const unresolved = docsNewestFirst.filter((m) => m.hasPendingTimestamp).reverse();
+        const ordered: ChatMessage[] = [...confirmed, ...unresolved].map(
+          ({ hasPendingTimestamp: _ignored, ...rest }) => rest
         );
+        const confirmedIds = new Set(ordered.map((m) => m.id));
+        setMessages(ordered);
+        setPendingByConv((prev) => {
+          const existing = prev[conversationId];
+          if (!existing || existing.length === 0) return prev;
+          const remaining = existing.filter((p) => !confirmedIds.has(p.id));
+          if (remaining.length === existing.length) return prev;
+          return { ...prev, [conversationId]: remaining };
+        });
       },
-      () => {
-        setMessages(localDemoMessages[conversationId] || []);
+      (err) => {
+        console.warn('Messages listener error:', err);
+        setMessagesError('Could not load messages for this conversation. Try refreshing the page.');
       }
     );
     return unsub;
+  }, [conversationId, firebaseUser, isDemoMode]);
+
+  useEffect(() => {
+    if (!conversationId) return;
+    if (!firebaseUser || isDemoMode) {
+      setMessages(localDemoMessages[conversationId] ?? []);
+    }
   }, [conversationId, firebaseUser, isDemoMode, localDemoMessages]);
+
+  const renderedMessages = useMemo(() => {
+    if (!conversationId) return messages;
+    const pending = pendingByConv[conversationId] || [];
+    if (pending.length === 0) return messages;
+    const seen = new Set(messages.map((m) => m.id));
+    const extra = pending.filter((p) => !seen.has(p.id));
+    return extra.length > 0 ? [...messages, ...extra] : messages;
+  }, [conversationId, messages, pendingByConv]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+  }, [renderedMessages.length]);
 
   if (!authReady) {
     return <AuthCheckingState />;
@@ -105,27 +199,50 @@ export const MessagesPage: React.FC = () => {
     e.preventDefault();
     if (!activeConv || !draft.trim() || sending) return;
     const text = draft.trim();
+    const convId = activeConv.id;
+    const msgId = createSafeId('msg');
+    const pendingMsg: ChatMessage = {
+      id: msgId,
+      senderUid: currentUid,
+      senderName: profile.displayName || 'User',
+      text,
+      createdAt: new Date().toISOString(),
+    };
+
+    setSendError(null);
     setDraft('');
     setSending(true);
+
+    if (firebaseUser && !isDemoMode) {
+      setPendingByConv((prev) => ({
+        ...prev,
+        [convId]: [...(prev[convId] || []), pendingMsg],
+      }));
+    }
+
     try {
-      await sendMessage(activeConv.id, text);
-      if (!firebaseUser || isDemoMode) {
-        const localMsg: ChatMessage = {
-          id: `local_${Date.now()}`,
-          senderUid: profile.uid,
-          senderName: profile.displayName,
-          text,
-          createdAt: new Date().toISOString(),
-        };
-        setLocalDemoMessages((prev) => ({
+      const ok = await sendMessage(convId, text, { messageId: msgId });
+      if (ok) {
+        if (!firebaseUser || isDemoMode) {
+          setLocalDemoMessages((prev) => ({
+            ...prev,
+            [convId]: [...(prev[convId] || []), pendingMsg],
+          }));
+        }
+      } else {
+        setPendingByConv((prev) => ({
           ...prev,
-          [activeConv.id]: [...(prev[activeConv.id] || []), localMsg],
+          [convId]: (prev[convId] || []).filter((m) => m.id !== msgId),
         }));
+        setDraft((prevDraft) => (prevDraft.trim() ? prevDraft : text));
+        setSendError('Could not send your message. Please check your connection and try again.');
       }
     } finally {
       setSending(false);
     }
   };
+
+  const pendingIds = new Set((conversationId ? pendingByConv[conversationId] : undefined)?.map((p) => p.id) || []);
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8">
@@ -136,18 +253,20 @@ export const MessagesPage: React.FC = () => {
 
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-[320px_1fr] min-h-[520px]">
         {/* Inbox Sidebar */}
-        <div className={`${activeConv ? 'hidden md:flex' : 'flex'} flex-col border-r border-slate-200`}>
+        <div className={`${activeConv || (conversationId && conversationsLoading) ? 'hidden md:flex' : 'flex'} flex-col border-r border-slate-200`}>
           <div className="px-4 py-3 border-b border-slate-100 text-xs font-bold uppercase tracking-wide text-slate-500">
             Conversations ({conversations.length})
           </div>
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-            {conversations.length === 0 ? (
+            {conversationsLoading && conversations.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">Loading conversations...</div>
+            ) : conversations.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
                 No conversations yet. Open any product or service and tap <strong>Message seller</strong>.
               </div>
             ) : (
               conversations.map((c) => {
-                const isBuyer = profile.uid === c.buyerUid;
+                const isBuyer = currentUid === c.buyerUid;
                 const unread = isBuyer ? c.buyerUnreadCount : c.vendorUnreadCount;
                 const title = isBuyer ? c.storeName : c.buyerName;
                 const selected = c.id === activeConv?.id;
@@ -160,8 +279,9 @@ export const MessagesPage: React.FC = () => {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p className={`text-sm truncate ${unread > 0 ? 'font-bold text-[#172C35]' : 'font-semibold text-[#172C35]'}`}>
-                        {title}
+                      <p className={`text-sm truncate inline-flex items-center gap-1.5 min-w-0 ${unread > 0 ? 'font-bold text-[#172C35]' : 'font-semibold text-[#172C35]'}`}>
+                        <span className="truncate">{title}</span>
+                        {isBuyer && verifiedStoreIds.has(c.storeId) && <VerifiedBlueTick size="sm" />}
                       </p>
                       <span className="text-[11px] text-slate-400 shrink-0">
                         {formatRelativeTime(c.updatedAt)}
@@ -188,13 +308,20 @@ export const MessagesPage: React.FC = () => {
         </div>
 
         {/* Thread View */}
-        <div className={`${activeConv ? 'flex' : 'hidden md:flex'} flex-col min-h-[480px]`}>
+        <div className={`${activeConv || (conversationId && conversationsLoading) ? 'flex' : 'hidden md:flex'} flex-col min-h-[480px]`}>
           {!activeConv ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500">
-              <MessageSquare className="w-8 h-8 mb-2 text-slate-300" />
-              <p className="text-sm font-semibold text-[#172C35]">Select a conversation</p>
-              <p className="text-xs mt-1">Messages sync in real time with unread tracking.</p>
-            </div>
+            conversationId && conversationsLoading ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500">
+                <MessageSquare className="w-8 h-8 mb-2 text-slate-300 animate-pulse" />
+                <p className="text-sm font-semibold text-[#172C35]">Loading conversation...</p>
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500">
+                <MessageSquare className="w-8 h-8 mb-2 text-slate-300" />
+                <p className="text-sm font-semibold text-[#172C35]">Select a conversation</p>
+                <p className="text-xs mt-1">Messages sync in real time with unread tracking.</p>
+              </div>
+            )
           ) : (
             <>
               <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-3">
@@ -206,9 +333,21 @@ export const MessagesPage: React.FC = () => {
                   <ArrowLeft className="w-4 h-4" />
                 </Link>
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold text-[#172C35] truncate">
-                    {profile.uid === activeConv.buyerUid ? activeConv.storeName : activeConv.buyerName}
-                  </p>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {currentUid === activeConv.buyerUid ? (
+                      <Link
+                        to={`/stores/${activeConv.storeId}`}
+                        className="text-sm font-extrabold text-[#172C35] hover:text-[#2457D6] truncate inline-flex items-center gap-1.5"
+                      >
+                        {activeConv.storeName}
+                        {verifiedStoreIds.has(activeConv.storeId) && (
+                          <VerifiedBlueTick showLabel size="sm" />
+                        )}
+                      </Link>
+                    ) : (
+                      <p className="text-sm font-bold text-[#172C35] truncate">{activeConv.buyerName}</p>
+                    )}
+                  </div>
                   {activeConv.listingTitle && (
                     <Link
                       to={activeConv.listingUrl || '/explore'}
@@ -221,13 +360,24 @@ export const MessagesPage: React.FC = () => {
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#F5F7FA]/60">
-                {messages.length === 0 ? (
+                {messagesError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+                    {messagesError}
+                  </div>
+                )}
+                {sendError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+                    {sendError}
+                  </div>
+                )}
+                {renderedMessages.length === 0 ? (
                   <p className="text-xs text-slate-500 text-center py-8">
                     Say hello to confirm stock, delivery time, or appointment details.
                   </p>
                 ) : (
-                  messages.map((m) => {
-                    const mine = m.senderUid === profile.uid;
+                  renderedMessages.map((m) => {
+                    const mine = m.senderUid === currentUid;
+                    const isPending = pendingIds.has(m.id) && !messages.some((fm) => fm.id === m.id);
                     return (
                       <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
                         <div
@@ -235,11 +385,11 @@ export const MessagesPage: React.FC = () => {
                             mine
                               ? 'bg-[#2457D6] text-white rounded-br-md'
                               : 'bg-white border border-slate-200 text-[#172C35] rounded-bl-md'
-                          }`}
+                          } ${isPending ? 'opacity-80' : ''}`}
                         >
                           <p className="whitespace-pre-wrap break-words">{m.text}</p>
                           <p className={`mt-1 text-[10px] ${mine ? 'text-white/75' : 'text-slate-400'}`}>
-                            {formatRelativeTime(m.createdAt)}
+                            {isPending ? 'Sending...' : formatRelativeTime(m.createdAt)}
                           </p>
                         </div>
                       </div>
@@ -252,7 +402,10 @@ export const MessagesPage: React.FC = () => {
               <form onSubmit={handleSend} className="p-3 border-t border-slate-200 bg-white flex items-center gap-2">
                 <input
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    if (sendError) setSendError(null);
+                  }}
                   placeholder="Write a message..."
                   maxLength={1000}
                   className="flex-1 min-h-[44px] px-4 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"

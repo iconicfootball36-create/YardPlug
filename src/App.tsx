@@ -31,6 +31,9 @@ const ServiceDetailsPage = lazy(() =>
   import('./features/services/ServiceDetailsPage').then((m) => ({ default: m.ServiceDetailsPage }))
 );
 const SellPage = lazy(() => import('./features/vendors/SellPage').then((m) => ({ default: m.SellPage })));
+const StoreProfilePage = lazy(() =>
+  import('./features/vendors/StoreProfilePage').then((m) => ({ default: m.StoreProfilePage }))
+);
 
 const RouteFallback: React.FC = () => (
   <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-8 pb-12">
@@ -96,6 +99,7 @@ const AppContent: React.FC = () => {
           <Route path="/explore" element={<ExplorePage />} />
           <Route path="/products/:productId" element={<ProductDetailsPage />} />
           <Route path="/services/:serviceId" element={<ServiceDetailsPage />} />
+          <Route path="/stores/:storeId" element={<StoreProfilePage />} />
           <Route path="/cart" element={<CartPage />} />
           <Route path="/checkout" element={<CheckoutPage />} />
           <Route path="/orders" element={<OrdersPage />} />

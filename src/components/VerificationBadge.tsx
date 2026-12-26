@@ -111,16 +111,44 @@ export function getStatusLabel(status: VendorApplicationStatus): string {
 
 export interface VerifiedBlueTickProps {
   showLabel?: boolean;
-  size?: 'xs' | 'sm' | 'md';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
   className?: string;
 }
+
+const BlueTickSealSvg: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    aria-hidden="true"
+    className={joinClasses('shrink-0 drop-shadow-[0_1px_1px_rgba(29,155,240,0.28)]', className)}
+  >
+    <path
+      d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.67-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.34 2.19c-1.39-.46-2.9-.2-3.91.81s-1.27 2.52-.81 3.91C2.63 9.33 1.75 10.57 1.75 12s.88 2.67 2.19 3.34c-.46 1.39-.2 2.9.81 3.91s2.52 1.27 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.67-.88 3.34-2.19c1.39.46 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34Z"
+      fill="#1D9BF0"
+    />
+    <path
+      d="m9.6 12.1 1.75 1.75 3.85-4.1"
+      stroke="#FFFFFF"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
 
 export function VerifiedBlueTick({
   showLabel = false,
   size = 'sm',
   className,
 }: VerifiedBlueTickProps) {
-  const iconSize = size === 'xs' ? 'w-3.5 h-3.5' : size === 'md' ? 'w-4.5 h-4.5' : 'w-4 h-4';
+  const iconSize =
+    size === 'xs'
+      ? 'w-4 h-4'
+      : size === 'lg'
+        ? 'w-6 h-6'
+        : size === 'md'
+          ? 'w-5 h-5'
+          : 'w-[18px] h-[18px]';
   if (!showLabel) {
     return (
       <span
@@ -128,7 +156,7 @@ export function VerifiedBlueTick({
         title="Verified seller on YardPlug"
         aria-label="Verified seller"
       >
-        <BadgeCheck className={joinClasses(iconSize, 'text-[#1D9BF0]')} />
+        <BlueTickSealSvg className={iconSize} />
       </span>
     );
   }
@@ -136,12 +164,18 @@ export function VerifiedBlueTick({
     <span
       title="Verified seller on YardPlug (Blue Tick active)"
       className={joinClasses(
-        'inline-flex items-center gap-1 rounded-full border border-[#1D9BF0]/30 bg-[#1D9BF0]/10 text-[#0B66C3] font-semibold whitespace-nowrap',
-        size === 'xs' ? 'px-2 py-0.5 text-[10px]' : size === 'md' ? 'px-3 py-1 text-xs' : 'px-2.5 py-0.5 text-[11px]',
+        'inline-flex items-center gap-1.5 rounded-full border border-[#1D9BF0]/45 bg-[#1D9BF0]/12 text-[#0958A8] font-bold tracking-tight whitespace-nowrap shadow-[0_1px_2px_rgba(29,155,240,0.12)]',
+        size === 'xs'
+          ? 'px-2 py-0.5 text-[10px]'
+          : size === 'lg'
+            ? 'px-3.5 py-1 text-xs sm:text-sm'
+            : size === 'md'
+              ? 'px-3 py-1 text-xs'
+              : 'px-2.5 py-0.5 text-[11px]',
         className
       )}
     >
-      <BadgeCheck className={joinClasses(iconSize, 'text-[#1D9BF0] shrink-0')} />
+      <BlueTickSealSvg className={iconSize} />
       Verified Seller
     </span>
   );

@@ -231,6 +231,7 @@ interface MarketplaceContextValue {
 
   // Messaging
   conversations: Conversation[];
+  conversationsLoading: boolean;
   unreadMessagesCount: number;
   startOrOpenConversation: (input: {
     storeId: string;
@@ -239,7 +240,11 @@ interface MarketplaceContextValue {
     listingTitle?: string;
     listingUrl?: string;
   }) => Promise<string>;
-  sendMessage: (conversationId: string, text: string) => Promise<void>;
+  sendMessage: (
+    conversationId: string,
+    text: string,
+    options?: { messageId?: string }
+  ) => Promise<boolean>;
   markConversationRead: (conversationId: string) => Promise<void>;
 
   // YardPlug Promote
@@ -474,6 +479,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   });
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversationsLoading, setConversationsLoading] = useState(false);
+  const conversationsRef = useRef<Conversation[]>([]);
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [verificationRequests, setVerificationRequests] = useState<VerificationRequest[]>([]);
   const [campaigns, setCampaigns] = useState<NotificationCampaign[]>([]);
@@ -614,6 +624,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         setIsAdminFlag(false);
         if (!isDemoMode) {
           setProfile(null);
+          conversationsRef.current = [];
+          setConversations([]);
+          setConversationsLoading(false);
+          setOrders([]);
+          setBookings([]);
+          setPromotions([]);
+          setVerificationRequests([]);
           firestoreNotifIdsRef.current.clear();
           setNotifications(
             dismissedNotifIdsRef.current.has('notif_welcome')
@@ -951,13 +968,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     );
 
     // Real-time Conversations listeners (buyer side + vendor side merged)
+    setConversationsLoading(true);
     let buyerConvs: Conversation[] = [];
     let vendorConvs: Conversation[] = [];
+    let buyerReady = false;
+    let vendorReady = false;
     const mergeConvs = () => {
       const map = new Map<string, Conversation>();
       [...buyerConvs, ...vendorConvs].forEach((c) => map.set(c.id, c));
       const merged = Array.from(map.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      conversationsRef.current = merged;
       setConversations(merged);
+      if (buyerReady || vendorReady) {
+        setConversationsLoading(false);
+      }
     };
     const mapConv = (d: { id: string; data: () => Record<string, unknown> }): Conversation => {
       const data = d.data();
@@ -972,28 +996,38 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         listingUrl: data.listingUrl ? String(data.listingUrl) : undefined,
         lastMessageText: data.lastMessageText ? String(data.lastMessageText) : undefined,
         lastSenderUid: data.lastSenderUid ? String(data.lastSenderUid) : undefined,
-        buyerUnreadCount: Number(data.buyerUnreadCount || 0),
-        vendorUnreadCount: Number(data.vendorUnreadCount || 0),
+        buyerUnreadCount: Math.max(0, Math.trunc(Number(data.buyerUnreadCount || 0))),
+        vendorUnreadCount: Math.max(0, Math.trunc(Number(data.vendorUnreadCount || 0))),
         createdAt: toIsoString(data.createdAt),
         updatedAt: toIsoString(data.updatedAt),
       };
     };
 
     const unsubBuyerConvs = onSnapshot(
-      query(collection(db, 'conversations'), where('buyerUid', '==', uid), limit(30)),
+      query(collection(db, 'conversations'), where('buyerUid', '==', uid), limit(60)),
       (snap) => {
+        buyerReady = true;
         buyerConvs = snap.docs.map((d) => mapConv(d));
         mergeConvs();
       },
-      () => {}
+      (err) => {
+        buyerReady = true;
+        console.warn('Buyer conversations listener error:', err);
+        setConversationsLoading(false);
+      }
     );
     const unsubVendorConvs = onSnapshot(
-      query(collection(db, 'conversations'), where('vendorUid', '==', uid), limit(30)),
+      query(collection(db, 'conversations'), where('vendorUid', '==', uid), limit(60)),
       (snap) => {
+        vendorReady = true;
         vendorConvs = snap.docs.map((d) => mapConv(d));
         mergeConvs();
       },
-      () => {}
+      (err) => {
+        vendorReady = true;
+        console.warn('Vendor conversations listener error:', err);
+        setConversationsLoading(false);
+      }
     );
 
     // Real-time Promotions listener (vendor owns, admin sees all)
@@ -1223,6 +1257,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       ownedStoresRef.current = [];
       ownedProductsRef.current = [];
       ownedServicesRef.current = [];
+      conversationsRef.current = [];
+      setConversations([]);
+      setConversationsLoading(false);
       syncStoresFromRefs();
       syncProductsFromRefs();
       syncServicesFromRefs();
@@ -1401,7 +1438,19 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setIsDemoMode(false);
     setIsAdminFlag(false);
     setProfile(null);
+    conversationsRef.current = [];
+    setConversations([]);
+    setConversationsLoading(false);
+    setOrders([]);
+    setBookings([]);
+    setPromotions([]);
+    setVendorApplications([]);
     setVerificationRequests([]);
+    setAuditLogs([]);
+    setReports([]);
+    setCampaigns([]);
+    setDeliveryLogs([]);
+    setNotificationJobs([]);
     firestoreNotifIdsRef.current.clear();
     setNotifications(
       dismissedNotifIdsRef.current.has('notif_welcome')
@@ -3415,121 +3464,239 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       listingTitle?: string;
       listingUrl?: string;
     }): Promise<string> => {
-      const buyerUid = profile?.uid || 'guest_buyer';
-      const existing = conversations.find(
+      if (!profile) {
+        pushToast('Sign in required', 'Sign in to message sellers.', 'warning');
+        return '';
+      }
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {
+          // ignore reload error
+        }
+      }
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast(
+          'Email verification required',
+          'Please verify your email address before messaging sellers.',
+          'warning'
+        );
+        return '';
+      }
+
+      const buyerUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile.uid;
+      const existing = conversationsRef.current.find(
         (c) => c.storeId === input.storeId && c.buyerUid === buyerUid
       );
       if (existing) return existing.id;
 
       const convId = createSafeId('conv');
       const now = new Date().toISOString();
+      const cleanBuyerName = (profile.displayName || 'YardPlug Buyer').trim().slice(0, 100) || 'Buyer';
+      const rawStoreName = (input.storeName || 'YardPlug Store').trim().slice(0, 100);
+      const cleanStoreName = rawStoreName.length >= 2 ? rawStoreName : 'YardPlug Store';
+      const cleanListingTitle = input.listingTitle?.trim().slice(0, 120) || undefined;
+      const cleanListingUrl = input.listingUrl?.trim().slice(0, 240) || undefined;
+
       const conv: Conversation = {
         id: convId,
         buyerUid,
-        buyerName: profile?.displayName || 'Buyer',
+        buyerName: cleanBuyerName,
         vendorUid: input.vendorUid,
         storeId: input.storeId,
-        storeName: input.storeName,
-        listingTitle: input.listingTitle,
-        listingUrl: input.listingUrl,
+        storeName: cleanStoreName,
+        listingTitle: cleanListingTitle,
+        listingUrl: cleanListingUrl,
         buyerUnreadCount: 0,
         vendorUnreadCount: 0,
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+
+      if (firebaseUser && !isDemoMode) {
+        const fsPayload: Record<string, unknown> = {
+          id: convId,
+          buyerUid: firebaseUser.uid,
+          buyerName: cleanBuyerName,
+          vendorUid: input.vendorUid,
+          storeId: input.storeId,
+          storeName: cleanStoreName,
+          buyerUnreadCount: 0,
+          vendorUnreadCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanListingTitle) fsPayload.listingTitle = cleanListingTitle;
+        if (cleanListingUrl) fsPayload.listingUrl = cleanListingUrl;
+
         try {
-          await setDoc(doc(db, 'conversations', convId), {
-            ...conv,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          await setDoc(doc(db, 'conversations', convId), fsPayload);
         } catch (err) {
-          console.warn('Conversation started locally because store/vendor is seed-only:', err);
+          console.warn('Could not start conversation:', err);
+          pushToast(
+            'Could not start conversation',
+            err instanceof Error ? err.message : 'Please try again.',
+            'error'
+          );
+          return '';
         }
       }
-      setConversations((prev) => [conv, ...prev]);
+
+      conversationsRef.current = [conv, ...conversationsRef.current];
+      setConversations((prev) => (prev.some((c) => c.id === convId) ? prev : [conv, ...prev]));
       return convId;
     },
-    [conversations, firebaseUser, isDemoMode, profile]
+    [firebaseUser, isDemoMode, profile, pushToast]
   );
 
   const sendMessage = useCallback(
-    async (conversationId: string, text: string) => {
+    async (
+      conversationId: string,
+      text: string,
+      options?: { messageId?: string }
+    ): Promise<boolean> => {
       const clean = text.trim().slice(0, 1000);
-      if (!clean || !profile) return;
-      const conv = conversations.find((c) => c.id === conversationId);
-      if (!conv) return;
-      const isBuyer = profile.uid === conv.buyerUid;
+      if (!clean || !profile) return false;
+
+      let conv = conversationsRef.current.find((c) => c.id === conversationId);
+      if (!conv && firebaseUser && !isDemoMode) {
+        try {
+          const convSnap = await getDoc(doc(db, 'conversations', conversationId));
+          if (convSnap.exists()) {
+            const data = convSnap.data() as Record<string, unknown>;
+            conv = {
+              id: convSnap.id,
+              buyerUid: String(data.buyerUid || ''),
+              buyerName: String(data.buyerName || 'Buyer'),
+              vendorUid: String(data.vendorUid || ''),
+              storeId: String(data.storeId || ''),
+              storeName: String(data.storeName || 'Store'),
+              listingTitle: data.listingTitle ? String(data.listingTitle) : undefined,
+              listingUrl: data.listingUrl ? String(data.listingUrl) : undefined,
+              lastMessageText: data.lastMessageText ? String(data.lastMessageText) : undefined,
+              lastSenderUid: data.lastSenderUid ? String(data.lastSenderUid) : undefined,
+              buyerUnreadCount: Math.max(0, Math.trunc(Number(data.buyerUnreadCount || 0))),
+              vendorUnreadCount: Math.max(0, Math.trunc(Number(data.vendorUnreadCount || 0))),
+              createdAt: toIsoString(data.createdAt),
+              updatedAt: toIsoString(data.updatedAt),
+            };
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (!conv) {
+        pushToast('Conversation not found', 'Please open the store or listing again.', 'error');
+        return false;
+      }
+
+      const activeUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile.uid;
+      const isBuyer = activeUid === conv.buyerUid;
+      const isSelfChat = conv.buyerUid === conv.vendorUid;
       const now = new Date().toISOString();
-      const msgId = createSafeId('msg');
+      const requestedId = options?.messageId?.trim();
+      const msgId =
+        requestedId && /^[a-zA-Z0-9_-]{4,128}$/.test(requestedId)
+          ? requestedId
+          : createSafeId('msg');
+      const senderName = (profile.displayName || 'YardPlug User').trim().slice(0, 100) || 'User';
+      const safeBuyerUnread = Math.max(0, Math.min(99999, Math.trunc(Number(conv.buyerUnreadCount) || 0)));
+      const safeVendorUnread = Math.max(0, Math.min(99999, Math.trunc(Number(conv.vendorUnreadCount) || 0)));
+      const nextBuyerUnread = isSelfChat || isBuyer ? 0 : safeBuyerUnread + 1;
+      const nextVendorUnread = isSelfChat || !isBuyer ? 0 : safeVendorUnread + 1;
 
       if (firebaseUser && !isDemoMode) {
         try {
           await setDoc(doc(db, 'conversations', conversationId, 'messages', msgId), {
             id: msgId,
-            senderUid: profile.uid,
-            senderName: profile.displayName.slice(0, 100),
+            senderUid: firebaseUser.uid,
+            senderName,
             text: clean,
             createdAt: serverTimestamp(),
           });
+        } catch (err) {
+          console.warn('Could not send message:', err);
+          pushToast(
+            'Could not send message',
+            err instanceof Error ? err.message : 'Please check your connection and try again.',
+            'error'
+          );
+          return false;
+        }
+
+        try {
           await updateDoc(doc(db, 'conversations', conversationId), {
             lastMessageText: clean.slice(0, 240),
-            lastSenderUid: profile.uid,
-            buyerUnreadCount: isBuyer ? 0 : conv.buyerUnreadCount + 1,
-            vendorUnreadCount: isBuyer ? conv.vendorUnreadCount + 1 : 0,
+            lastSenderUid: firebaseUser.uid,
+            buyerUnreadCount: nextBuyerUnread,
+            vendorUnreadCount: nextVendorUnread,
             updatedAt: serverTimestamp(),
           });
         } catch (err) {
-          console.warn('Message saved locally in preview:', err);
+          console.warn('Message saved, but could not update conversation summary:', err);
         }
       }
 
-      setConversations((prev) =>
-        prev
-          .map((c) =>
-            c.id === conversationId
-              ? {
-                  ...c,
-                  lastMessageText: clean.slice(0, 240),
-                  lastSenderUid: profile.uid,
-                  buyerUnreadCount: isBuyer ? 0 : c.buyerUnreadCount + 1,
-                  vendorUnreadCount: isBuyer ? c.vendorUnreadCount + 1 : 0,
-                  updatedAt: now,
-                }
-              : c
-          )
-          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      );
+      const updatedConv: Conversation = {
+        ...conv,
+        lastMessageText: clean.slice(0, 240),
+        lastSenderUid: activeUid,
+        buyerUnreadCount: nextBuyerUnread,
+        vendorUnreadCount: nextVendorUnread,
+        updatedAt: now,
+      };
+      const hasConv = conversationsRef.current.some((c) => c.id === conversationId);
+      const nextConversations = (
+        hasConv
+          ? conversationsRef.current.map((c) => (c.id === conversationId ? updatedConv : c))
+          : [updatedConv, ...conversationsRef.current]
+      ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      conversationsRef.current = nextConversations;
+      setConversations(nextConversations);
+      return true;
     },
-    [conversations, firebaseUser, isDemoMode, profile]
+    [firebaseUser, isDemoMode, profile, pushToast]
   );
 
   const markConversationRead = useCallback(
     async (conversationId: string) => {
       if (!profile) return;
-      const conv = conversations.find((c) => c.id === conversationId);
+      const conv = conversationsRef.current.find((c) => c.id === conversationId);
       if (!conv) return;
-      const isBuyer = profile.uid === conv.buyerUid;
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === conversationId
-            ? {
-                ...c,
-                buyerUnreadCount: isBuyer ? 0 : c.buyerUnreadCount,
-                vendorUnreadCount: isBuyer ? c.vendorUnreadCount : 0,
-              }
-            : c
-        )
-      );
+      const activeUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile.uid;
+      const isBuyer = activeUid === conv.buyerUid;
+      const unread = isBuyer ? conv.buyerUnreadCount : conv.vendorUnreadCount;
+      if (unread === 0) return;
+
+      const updatedConvs = conversationsRef.current.map((c) => {
+        if (c.id !== conversationId) return c;
+        const nextBuyerUnread = isBuyer ? 0 : c.buyerUnreadCount;
+        const nextVendorUnread = isBuyer ? c.vendorUnreadCount : 0;
+        if (
+          nextBuyerUnread === c.buyerUnreadCount &&
+          nextVendorUnread === c.vendorUnreadCount
+        ) {
+          return c;
+        }
+        return {
+          ...c,
+          buyerUnreadCount: nextBuyerUnread,
+          vendorUnreadCount: nextVendorUnread,
+        };
+      });
+      conversationsRef.current = updatedConvs;
+      setConversations(updatedConvs);
+
       if (firebaseUser && !isDemoMode) {
         await updateDoc(doc(db, 'conversations', conversationId), {
           [isBuyer ? 'buyerUnreadCount' : 'vendorUnreadCount']: 0,
           updatedAt: serverTimestamp(),
-        }).catch(() => {});
+        }).catch((err) => {
+          console.warn('Could not mark conversation read:', err);
+        });
       }
     },
-    [conversations, firebaseUser, isDemoMode, profile]
+    [firebaseUser, isDemoMode, profile]
   );
 
   // YardPlug Promote
@@ -4041,6 +4208,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     toggleFavouriteCategory,
     toggleLocationInterest,
     conversations,
+    conversationsLoading,
     unreadMessagesCount,
     startOrOpenConversation,
     sendMessage,

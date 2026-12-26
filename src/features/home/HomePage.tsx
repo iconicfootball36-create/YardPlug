@@ -342,7 +342,7 @@ export const HomePage: React.FC = () => {
               return (
                 <Link
                   key={store.id}
-                  to={`/explore?q=${encodeURIComponent(store.name)}`}
+                  to={`/stores/${store.id}`}
                   className="flex items-center gap-3.5 rounded-2xl bg-white border border-slate-200/80 p-4 hover:border-[#2457D6] transition-colors"
                 >
                   <div className={`w-12 h-12 rounded-2xl ${bgTone} font-bold text-sm flex items-center justify-center shrink-0`}>
@@ -350,8 +350,8 @@ export const HomePage: React.FC = () => {
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <p className="text-sm font-bold text-[#172C35] truncate">{store.name}</p>
-                      {store.verified && <VerifiedBlueTick size="sm" />}
+                      <p className="text-sm font-extrabold text-[#172C35] truncate">{store.name}</p>
+                      {store.verified && <VerifiedBlueTick size="md" />}
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5 truncate">
                       {store.category} · <MapPin className="w-3 h-3 inline -mt-0.5 mr-0.5" />

@@ -19,6 +19,7 @@ import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { ProductCard } from '../../components/ProductCard';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { ServiceCard } from '../../components/ServiceCard';
+import { VerifiedBlueTick } from '../../components/VerificationBadge';
 import { NIGERIA_LOCATIONS } from '../../utils/format';
 import { NotificationSettingsSection } from '../notifications/NotificationSettingsSection';
 
@@ -26,6 +27,8 @@ export const ProfilePage: React.FC = () => {
   const {
     authReady,
     profile,
+    myStore,
+    stores,
     isAdmin,
     isDemoMode,
     favorites,
@@ -75,6 +78,7 @@ export const ProfilePage: React.FC = () => {
 
   const favProducts = products.filter((p) => favorites.includes(p.id));
   const favServices = services.filter((s) => favorites.includes(s.id));
+  const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));
   const initials = profile.displayName
     .split(' ')
     .slice(0, 2)
@@ -101,14 +105,19 @@ export const ProfilePage: React.FC = () => {
             {initials || 'YP'}
           </div>
           <div className="min-w-0">
-            <h1 className="text-xl font-extrabold text-[#172C35] truncate">
-              {profile.displayName}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-extrabold text-[#172C35] truncate">
+                {profile.displayName}
+              </h1>
+              {myStore?.verified && <VerifiedBlueTick showLabel size="md" />}
+            </div>
             <p className="text-sm text-slate-600 truncate">{profile.email || profile.phone}</p>
             <p className="text-xs font-medium text-[#2457D6] mt-0.5">
               {isDemoMode ? 'Demo Preview · ' : ''}
               {profile.vendorStatus === 'approved'
-                ? 'Approved Vendor'
+                ? myStore?.verified
+                  ? 'Verified Seller'
+                  : 'Approved Vendor'
                 : profile.vendorStatus === 'pending'
                   ? 'Vendor Application Pending'
                   : 'Buyer Account'}
@@ -339,6 +348,7 @@ export const ProfilePage: React.FC = () => {
                         key={p.id}
                         product={p}
                         isFavorite
+                        isVerifiedVendor={verifiedStoreIds.has(p.storeId)}
                         onToggleFavorite={toggleFavorite}
                         onQuickAdd={(item) => addToCart(item, 1)}
                       />
@@ -355,6 +365,7 @@ export const ProfilePage: React.FC = () => {
                         key={s.id}
                         service={s}
                         isFavorite
+                        isVerifiedVendor={verifiedStoreIds.has(s.storeId)}
                         onToggleFavorite={toggleFavorite}
                       />
                     ))}
