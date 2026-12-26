@@ -40,7 +40,16 @@ if (apiKey && projectId && messagingSenderId && appId) {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = event.notification?.data?.actionUrl || '/notifications';
+  const rawUrl = event.notification?.data?.actionUrl || '/notifications';
+  let targetUrl = new URL('/notifications', self.location.origin).href;
+  try {
+    const resolved = new URL(rawUrl, self.location.origin);
+    if (resolved.origin === self.location.origin) {
+      targetUrl = resolved.href;
+    }
+  } catch {
+    // fallback to /notifications
+  }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {

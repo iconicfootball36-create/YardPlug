@@ -38,6 +38,7 @@ function CategoryIcon({ category }: { category: AppNotification['category'] }) {
 
 export const NotificationCentrePage: React.FC = () => {
   const {
+    authReady,
     notifications,
     notificationsLoading,
     notificationsError,
@@ -48,6 +49,7 @@ export const NotificationCentrePage: React.FC = () => {
     markAllNotificationsRead,
     deleteNotification,
   } = useMarketplace();
+  const isInitialLoading = !authReady || (notificationsLoading && notifications.length === 0);
   const navigate = useNavigate();
   const [filter, setFilter] = useState<NotificationFilterTab>('all');
 
@@ -67,7 +69,12 @@ export const NotificationCentrePage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-[#172C35]">Notifications</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            {unreadCount > 0 ? `${unreadCount} unread` : 'All caught up'} · Real-time order, booking &amp; message updates
+            {isInitialLoading
+              ? 'Syncing your updates…'
+              : unreadCount > 0
+                ? `${unreadCount} unread`
+                : 'All caught up'}{' '}
+            · Real-time order, booking &amp; message updates
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -122,7 +129,7 @@ export const NotificationCentrePage: React.FC = () => {
 
       {/* Notification List */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
-        {notificationsLoading && notifications.length === 0 ? (
+        {isInitialLoading ? (
           <div className="p-6 space-y-4">
             {[1, 2, 3].map((i) => (
               <div key={i} className="animate-pulse flex gap-3">

@@ -295,3 +295,44 @@ export function isQuietHoursActive(prefs: NotificationPreferences, now = new Dat
   if (startHour < endHour) return hour >= startHour && hour < endHour;
   return hour >= startHour || hour < endHour;
 }
+
+export async function showDeviceNotification(params: {
+  title: string;
+  body: string;
+  actionUrl?: string;
+  tag?: string;
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+
+  const targetUrl = params.actionUrl && params.actionUrl.startsWith('/') ? params.actionUrl : '/notifications';
+  const options: NotificationOptions = {
+    body: params.body,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag: params.tag || 'yardplug-alert',
+    data: { actionUrl: targetUrl },
+  };
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg =
+        (await navigator.serviceWorker.getRegistration(MESSAGING_SW_SCOPE)) ||
+        (await navigator.serviceWorker.getRegistration('/'));
+      if (reg?.showNotification) {
+        await reg.showNotification(params.title, options);
+        return true;
+      }
+    }
+    const notif = new Notification(params.title, options);
+    notif.onclick = () => {
+      window.focus();
+      window.location.assign(targetUrl);
+      notif.close();
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+

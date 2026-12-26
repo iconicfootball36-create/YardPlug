@@ -74,6 +74,9 @@ export const PushOptInBanner: React.FC<PushOptInBannerProps> = ({ compact = fals
     );
   }
 
+  const grantedMissingVapid =
+    pushCapability.permission === 'granted' && !pushCapability.vapidConfigured && pushCapability.supported;
+
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div className="flex items-start gap-3.5 min-w-0">
@@ -82,16 +85,20 @@ export const PushOptInBanner: React.FC<PushOptInBannerProps> = ({ compact = fals
         </div>
         <div className="min-w-0">
           <p className="text-sm font-bold text-[#172C35]">
-            Get instant order, booking &amp; message alerts
+            {grantedMissingVapid
+              ? 'Browser alerts allowed — closed-app push needs setup'
+              : 'Get instant order, booking & message alerts'}
           </p>
           <p className="mt-0.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
-            {pushCapability.supported
-              ? 'Know right away when a seller accepts your order, replies to your message, or confirms your appointment.'
-              : 'This browser does not support Web Push. You will continue receiving real-time in-app notifications.'}
+            {grantedMissingVapid
+              ? 'You can receive alerts while YardPlug is open or minimized. To wake the app when completely closed, configure VITE_FIREBASE_VAPID_KEY and deploy the backend push sender (requires Firebase Blaze).'
+              : pushCapability.supported
+                ? 'Know right away when a seller accepts your order, replies to your message, or confirms your appointment.'
+                : 'This browser does not support Web Push. You will continue receiving real-time in-app notifications.'}
           </p>
-          {!pushCapability.vapidConfigured && pushCapability.supported && (
+          {!grantedMissingVapid && !pushCapability.vapidConfigured && pushCapability.supported && (
             <p className="mt-1 text-xs text-slate-500">
-              Note: Remote background push requires <code className="text-[11px] bg-slate-100 px-1 rounded">VITE_FIREBASE_VAPID_KEY</code> from Firebase Console.
+              Note: Closed-app background push requires <code className="text-[11px] bg-slate-100 px-1 rounded">VITE_FIREBASE_VAPID_KEY</code> and a deployed backend sender.
             </p>
           )}
           {feedback && (
@@ -99,7 +106,7 @@ export const PushOptInBanner: React.FC<PushOptInBannerProps> = ({ compact = fals
           )}
         </div>
       </div>
-      {pushCapability.supported && (
+      {pushCapability.supported && !grantedMissingVapid && (
         <button
           type="button"
           onClick={handleEnable}

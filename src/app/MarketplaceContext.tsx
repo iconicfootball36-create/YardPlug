@@ -47,6 +47,7 @@ import {
   checkPushCapability,
   detectDevicePlatform,
   requestPushPermissionAndGetToken,
+  showDeviceNotification,
   subscribeForegroundMessages,
 } from '../services/messaging';
 import {
@@ -367,14 +368,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const dismissedNotifIdsRef = useRef<Set<string>>(new Set(readIdList(DISMISSED_NOTIF_KEY)));
   const readNotifIdsRef = useRef<Set<string>>(new Set(readIdList(READ_NOTIF_KEY)));
   const firestoreNotifIdsRef = useRef<Set<string>>(new Set());
+  const deletingNotifIdsRef = useRef<Set<string>>(new Set());
 
-  const [notifications, setNotifications] = useState<AppNotification[]>(() => {
-    const dismissed = new Set(readIdList(DISMISSED_NOTIF_KEY));
-    if (dismissed.has('notif_welcome')) return [];
-    const readIds = new Set(readIdList(READ_NOTIF_KEY));
-    return [buildWelcomeNotification(readIds)];
-  });
-  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationsLoading, setNotificationsLoading] = useState(true);
   const [notificationsError, setNotificationsError] = useState<string | null>(null);
   const [notificationsLimit, setNotificationsLimit] = useState(25);
   const [hasMoreNotifications, setHasMoreNotifications] = useState(false);
@@ -387,6 +384,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return createDefaultNotificationPreferences('guest');
     }
   });
+  const notifPrefsRef = useRef<NotificationPreferences>(notificationPrefs);
+  useEffect(() => {
+    notifPrefsRef.current = notificationPrefs;
+  }, [notificationPrefs]);
   const [pushCapability, setPushCapability] = useState<PushCapability | null>(null);
   const [deviceTokens, setDeviceTokens] = useState<DeviceToken[]>([]);
   const [userInterests, setUserInterests] = useState<UserInterests>(() => {
@@ -470,6 +471,19 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     void subscribeForegroundMessages((payload) => {
       const title = payload.notification?.title || payload.data?.title || 'YardPlug update';
       const body = payload.notification?.body || payload.data?.body || '';
+      const actionUrl = payload.data?.actionUrl;
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState !== 'visible' &&
+        notifPrefsRef.current.channels.push
+      ) {
+        void showDeviceNotification({
+          title,
+          body,
+          actionUrl,
+          tag: payload.data?.notificationId || payload.data?.sourceEventId,
+        });
+      }
       pushToast(title, body, 'info');
     }).then((unsub) => {
       cleanup = unsub;
@@ -507,21 +521,41 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // Firebase Auth listener
   useEffect(() => {
     if (!firebaseConfigured) {
+      setNotifications(
+        dismissedNotifIdsRef.current.has('notif_welcome')
+          ? []
+          : [buildWelcomeNotification(readNotifIdsRef.current)]
+      );
+      setNotificationsLoading(false);
       setAuthReady(true);
       return;
     }
+    let lastAuthUid: string | null = null;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (!user) {
+        lastAuthUid = null;
         setIsAdminFlag(false);
         if (!isDemoMode) {
           setProfile(null);
+          firestoreNotifIdsRef.current.clear();
+          setNotifications(
+            dismissedNotifIdsRef.current.has('notif_welcome')
+              ? []
+              : [buildWelcomeNotification(readNotifIdsRef.current)]
+          );
+          setNotificationsLoading(false);
         }
         setAuthReady(true);
         return;
       }
 
       setIsDemoMode(false);
+      if (lastAuthUid !== user.uid) {
+        lastAuthUid = user.uid;
+        setNotificationsLoading(true);
+        setNotifications((prev) => prev.filter((n) => !isLocalNotificationId(n.id)));
+      }
       const userRef = doc(db, 'users', user.uid);
       try {
         const snap = await getDoc(userRef);
@@ -649,6 +683,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     // Real-time Notifications listener with pagination (+ fallback if composite index isn't deployed yet)
     let cancelled = false;
     let fallbackAttached = false;
+    let hasInitialNotifSnap = false;
     let activeUnsubNotifs: () => void = () => {};
 
     const applyNotificationSnap = (
@@ -674,8 +709,29 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (sortClientSide) {
         list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       }
+      const prevIds = firestoreNotifIdsRef.current;
+      const visibleList = list.filter((n) => !deletingNotifIdsRef.current.has(n.id));
+      if (
+        hasInitialNotifSnap &&
+        typeof document !== 'undefined' &&
+        document.visibilityState !== 'visible' &&
+        notifPrefsRef.current.channels.push
+      ) {
+        visibleList
+          .filter((n) => !n.read && !prevIds.has(n.id))
+          .slice(0, 3)
+          .forEach((n) => {
+            void showDeviceNotification({
+              title: n.title,
+              body: n.body,
+              actionUrl: n.actionUrl,
+              tag: n.id,
+            });
+          });
+      }
+      hasInitialNotifSnap = true;
       firestoreNotifIdsRef.current = new Set(list.map((n) => n.id));
-      setNotifications(list);
+      setNotifications(visibleList);
       setHasMoreNotifications(snap.docs.length >= notificationsLimit);
       setNotificationsError(null);
       setNotificationsLoading(false);
@@ -2563,6 +2619,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
 
       if (firebaseUser && !isDemoMode && firestoreNotifIdsRef.current.has(id)) {
+        deletingNotifIdsRef.current.add(id);
         try {
           await deleteDoc(doc(db, 'notifications', id));
           firestoreNotifIdsRef.current.delete(id);
@@ -2586,6 +2643,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             'Please check your connection and try again.',
             'error'
           );
+        } finally {
+          deletingNotifIdsRef.current.delete(id);
         }
       }
     },
