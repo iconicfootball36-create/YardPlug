@@ -165,6 +165,32 @@ export interface PushRequestResult {
   message: string;
 }
 
+function getSanitizedVapidKey(): string {
+  const raw = (import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined) || '';
+  return raw.trim().replace(/^["']|["']$/g, '');
+}
+
+async function waitForServiceWorkerActive(reg: ServiceWorkerRegistration): Promise<ServiceWorkerRegistration> {
+  if (reg.active?.state === 'activated') return reg;
+  const sw = reg.installing || reg.waiting;
+  if (!sw) return reg;
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      if (sw.state === 'activated' || sw.state === 'redundant') {
+        sw.removeEventListener('statechange', done);
+        resolve();
+      }
+    };
+    sw.addEventListener('statechange', done);
+    // Safety timeout so UI never hangs indefinitely
+    window.setTimeout(() => {
+      sw.removeEventListener('statechange', done);
+      resolve();
+    }, 5000);
+  });
+  return reg;
+}
+
 export async function requestPushPermissionAndGetToken(): Promise<PushRequestResult> {
   const cap = await checkPushCapability();
   if (!cap.supported) {
@@ -194,7 +220,7 @@ export async function requestPushPermissionAndGetToken(): Promise<PushRequestRes
     };
   }
 
-  const vapidKey = (import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined)?.trim();
+  const vapidKey = getSanitizedVapidKey();
   if (!vapidKey) {
     return {
       ok: false,
@@ -205,11 +231,12 @@ export async function requestPushPermissionAndGetToken(): Promise<PushRequestRes
   }
 
   try {
-    const registration = await registerMessagingServiceWorker();
+    const rawReg = await registerMessagingServiceWorker();
+    const registration = rawReg ? await waitForServiceWorkerActive(rawReg) : undefined;
     const messaging = getMessaging(app);
     const token = await getToken(messaging, {
       vapidKey,
-      serviceWorkerRegistration: registration || undefined,
+      serviceWorkerRegistration: registration,
     });
     if (!token) {
       return {
@@ -225,10 +252,23 @@ export async function requestPushPermissionAndGetToken(): Promise<PushRequestRes
       message: 'Push notifications enabled on this device.',
     };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      msg.includes('token-subscribe-failed') ||
+      msg.includes('missing required authentication credential') ||
+      msg.includes('401')
+    ) {
+      return {
+        ok: false,
+        permission,
+        message:
+          'FCM subscription was rejected (401). In Google Cloud Console for project "ai-studio-applet-webapp-52d4b", enable "FCM Registration API", "Firebase Installations API", and "Firebase Cloud Messaging API", and ensure your Web API key restrictions allow them.',
+      };
+    }
     return {
       ok: false,
       permission,
-      message: err instanceof Error ? err.message : 'Failed to register push notifications.',
+      message: msg || 'Failed to register push notifications.',
     };
   }
 }
