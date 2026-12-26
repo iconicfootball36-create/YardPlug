@@ -79,29 +79,80 @@ service cloud.firestore {
         isOptionalStr(data, 'location', 120) &&
         isOptionalStr(data, 'avatarUrl', 500) &&
         isOptionalStr(data, 'storeId', 128) &&
-        data.vendorStatus in ['none', 'pending', 'approved', 'rejected'] &&
+        data.vendorStatus in ['none', 'draft', 'pending', 'under_review', 'more_info_required', 'approved', 'rejected', 'suspended'] &&
         (!('favoriteIds' in data) || (data.favoriteIds is list && data.favoriteIds.size() <= 100 && (data.favoriteIds.size() == 0 || data.favoriteIds[0] is string))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
+    function isValidEvidenceFile(item) {
+      return item is map &&
+        item.keys().hasAll(['name', 'path', 'contentType', 'sizeBytes', 'uploadedAt']) &&
+        item.keys().hasOnly(['name', 'path', 'contentType', 'sizeBytes', 'uploadedAt']) &&
+        isNonEmptyStr(item.name, 1, 160) &&
+        isNonEmptyStr(item.path, 16, 400) &&
+        item.path.matches('^vendor-evidence/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_\\-]+/.+$') &&
+        item.contentType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] &&
+        item.sizeBytes is int && item.sizeBytes > 0 && item.sizeBytes <= 5242880 &&
+        isNonEmptyStr(item.uploadedAt, 10, 64);
+    }
+
+    function isValidEvidenceList(data) {
+      return !('evidenceFiles' in data) || (
+        data.evidenceFiles is list &&
+        data.evidenceFiles.size() <= 5 &&
+        (data.evidenceFiles.size() == 0 || isValidEvidenceFile(data.evidenceFiles[0]))
+      );
+    }
+
     function isValidVendorApplication(data, appId) {
+      let isDraft = data.status == 'draft';
       return data.keys().hasAll(['id', 'applicantUid', 'businessName', 'description', 'category', 'contactPhone', 'contactEmail', 'location', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'applicantUid', 'businessName', 'description', 'category', 'contactPhone', 'contactEmail', 'location', 'logoUrl', 'kycNote', 'status', 'reviewNote', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'applicantUid', 'userId', 'fullName', 'businessName', 'vendorType',
+          'description', 'category', 'contactPhone', 'phoneNumber', 'contactEmail', 'email',
+          'location', 'address', 'offerings', 'cacNumber', 'evidenceFiles',
+          'logoUrl', 'kycNote', 'status', 'reviewNote', 'rejectionReason',
+          'infoRequestNote', 'submittedAt', 'reviewedAt', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
         data.id == appId &&
         isValidId(data.applicantUid) &&
-        isNonEmptyStr(data.businessName, 2, 100) &&
-        isNonEmptyStr(data.description, 10, 600) &&
-        isNonEmptyStr(data.category, 2, 60) &&
-        isNonEmptyStr(data.contactPhone, 7, 32) &&
+        (!('userId' in data) || data.userId == data.applicantUid) &&
+        isOptionalStr(data, 'fullName', 100) &&
+        ((isDraft && data.businessName is string && data.businessName.size() <= 100) || isNonEmptyStr(data.businessName, 2, 100)) &&
+        (!('vendorType' in data) || data.vendorType in ['individual', 'registered_business']) &&
+        ((isDraft && data.description is string && data.description.size() <= 600) || isNonEmptyStr(data.description, 10, 600)) &&
+        ((isDraft && data.category is string && data.category.size() <= 60) || isNonEmptyStr(data.category, 2, 60)) &&
+        ((isDraft && data.contactPhone is string && data.contactPhone.size() <= 32) || isNonEmptyStr(data.contactPhone, 7, 32)) &&
+        isOptionalStr(data, 'phoneNumber', 32) &&
         isNonEmptyStr(data.contactEmail, 3, 160) &&
-        isNonEmptyStr(data.location, 2, 120) &&
+        isOptionalStr(data, 'email', 160) &&
+        ((isDraft && data.location is string && data.location.size() <= 120) || isNonEmptyStr(data.location, 2, 120)) &&
+        isOptionalStr(data, 'address', 240) &&
+        isOptionalStr(data, 'offerings', 500) &&
+        isOptionalStr(data, 'cacNumber', 40) &&
+        isValidEvidenceList(data) &&
         isOptionalStr(data, 'logoUrl', 500) &&
         isOptionalStr(data, 'kycNote', 240) &&
-        isOptionalStr(data, 'reviewNote', 400) &&
-        data.status in ['pending', 'approved', 'rejected'] &&
+        isOptionalStr(data, 'reviewNote', 500) &&
+        isOptionalStr(data, 'rejectionReason', 500) &&
+        isOptionalStr(data, 'infoRequestNote', 500) &&
+        isOptionalStr(data, 'reviewedBy', 128) &&
+        (!('submittedAt' in data) || data.submittedAt is timestamp) &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        data.status in ['draft', 'pending', 'under_review', 'more_info_required', 'approved', 'rejected', 'suspended'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidVendorInternalNote(data, noteId) {
+      return data.keys().hasAll(['id', 'authorUid', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'authorUid', 'authorEmail', 'text', 'createdAt']) &&
+        data.id == noteId &&
+        isValidId(data.authorUid) &&
+        isOptionalStr(data, 'authorEmail', 160) &&
+        isNonEmptyStr(data.text, 1, 1000) &&
+        data.createdAt is timestamp;
     }
 
     function isValidStore(data, storeId) {
@@ -435,11 +486,17 @@ service cloud.firestore {
     match /vendorApplications/{applicationId} {
       allow get: if isSignedIn() && isValidId(applicationId) && (existing().applicantUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().applicantUid == request.auth.uid || isAdmin());
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(applicationId) &&
         isValidVendorApplication(incoming(), applicationId) &&
         incoming().applicantUid == request.auth.uid &&
-        incoming().status == 'pending' &&
+        incoming().status in ['draft', 'pending'] &&
+        (incoming().status == 'draft' || isVerified()) &&
+        !('reviewedAt' in incoming()) &&
+        !('reviewedBy' in incoming()) &&
+        !('reviewNote' in incoming()) &&
+        !('rejectionReason' in incoming()) &&
+        !('infoRequestNote' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() &&
@@ -448,9 +505,36 @@ service cloud.firestore {
         incoming().applicantUid == existing().applicantUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        isAdmin() &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewNote', 'updatedAt']);
+        (
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewNote', 'rejectionReason', 'infoRequestNote',
+              'reviewedAt', 'reviewedBy', 'updatedAt'
+            ])) ||
+          (existing().applicantUid == request.auth.uid &&
+            existing().status in ['draft', 'more_info_required', 'rejected'] &&
+            incoming().status in ['draft', 'pending'] &&
+            (incoming().status == 'draft' || isVerified()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'userId', 'fullName', 'businessName', 'vendorType', 'description',
+              'category', 'contactPhone', 'phoneNumber', 'contactEmail', 'email',
+              'location', 'address', 'offerings', 'cacNumber', 'evidenceFiles',
+              'logoUrl', 'kycNote', 'status', 'submittedAt', 'updatedAt'
+            ]))
+        );
       allow delete: if isAdmin();
+
+      // Strictly private internal review notes — never readable by applicants or public
+      match /adminNotes/{noteId} {
+        allow get, list: if isValidId(applicationId) && isAdmin();
+        allow create: if isValidId(applicationId) &&
+          isValidId(noteId) &&
+          isAdmin() &&
+          isValidVendorInternalNote(incoming(), noteId) &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update, delete: if isValidId(applicationId) && isValidId(noteId) && isAdmin();
+      }
     }
 
     match /stores/{storeId} {
@@ -502,6 +586,7 @@ service cloud.firestore {
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'updatedAt'])) ||
           (isVerified() && existing().ownerUid == request.auth.uid &&
+            (incoming().status != 'active' || isApprovedVendorForStore(existing().storeId)) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'status', 'updatedAt']))
         );
       allow delete: if isSignedIn() && isValidId(productId) && (existing().ownerUid == request.auth.uid || isAdmin());
@@ -527,6 +612,7 @@ service cloud.firestore {
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'startingPriceKobo', 'durationMinutes', 'location', 'imageUrl', 'availableSlots', 'updatedAt'])) ||
           (isVerified() && existing().ownerUid == request.auth.uid &&
+            (incoming().status != 'active' || isApprovedVendorForStore(existing().storeId)) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'startingPriceKobo', 'durationMinutes', 'location', 'imageUrl', 'availableSlots', 'status', 'updatedAt']))
         );
       allow delete: if isSignedIn() && isValidId(serviceId) && (existing().ownerUid == request.auth.uid || isAdmin());
@@ -560,7 +646,10 @@ service cloud.firestore {
           isAdmin() ||
           (!(existing().status in ['completed', 'cancelled', 'rejected']) && (
             (existing().buyerUid == request.auth.uid && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-            (existing().vendorUid == request.auth.uid && incoming().status in ['accepted', 'preparing', 'ready', 'dispatched', 'completed', 'rejected'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            (existing().vendorUid == request.auth.uid &&
+              (existing().status != 'pending' || incoming().status == 'rejected' || storeMatchesVendor(existing().storeId, request.auth.uid)) &&
+              incoming().status in ['accepted', 'preparing', 'ready', 'dispatched', 'completed', 'rejected'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
           ))
         );
       allow delete: if false;
@@ -593,7 +682,10 @@ service cloud.firestore {
           isAdmin() ||
           (!(existing().status in ['completed', 'cancelled', 'rejected']) && (
             (existing().buyerUid == request.auth.uid && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-            (existing().vendorUid == request.auth.uid && incoming().status in ['confirmed', 'rescheduled', 'completed', 'rejected'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            (existing().vendorUid == request.auth.uid &&
+              (existing().status != 'requested' || incoming().status == 'rejected' || storeMatchesVendor(existing().storeId, request.auth.uid)) &&
+              incoming().status in ['confirmed', 'rescheduled', 'completed', 'rejected'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
           ))
         );
       allow delete: if false;

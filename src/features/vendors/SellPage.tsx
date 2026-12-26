@@ -1,22 +1,66 @@
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { sendEmailVerification } from 'firebase/auth';
 import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
   Bell,
+  Building2,
+  CheckCircle2,
   Clock,
+  FileText,
+  Image as ImageIcon,
+  Lock,
+  MailCheck,
   MessageSquare,
   Plus,
+  RefreshCw,
+  Save,
+  SearchCheck,
+  ShieldAlert,
   Sparkles,
   Store,
   Trash2,
+  UploadCloud,
+  User as UserIcon,
+  XCircle,
 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
-import { CategorySlug } from '../../types/marketplace';
-import { NIGERIA_LOCATIONS, formatDateUTC, formatNaira, nairaToKobo } from '../../utils/format';
+import { VerificationBadge } from '../../components/VerificationBadge';
+import {
+  MAX_EVIDENCE_FILES,
+  deleteVendorEvidence,
+  formatFileSize,
+  uploadVendorEvidence,
+  validateEvidenceFile,
+} from '../../services/vendorEvidence';
+import type {
+  CategorySlug,
+  VendorApplication,
+  VendorEvidenceFile,
+  VendorType,
+} from '../../types/marketplace';
+import {
+  NIGERIA_LOCATIONS,
+  createSafeId,
+  formatDateUTC,
+  formatNaira,
+  nairaToKobo,
+} from '../../utils/format';
 
 type VendorTab = 'overview' | 'products' | 'services' | 'orders' | 'bookings' | 'promote' | 'settings';
 
+const WIZARD_STEPS = [
+  { id: 1, label: 'Contact' },
+  { id: 2, label: 'Business' },
+  { id: 3, label: 'Portfolio' },
+  { id: 4, label: 'Review' },
+] as const;
+
 export const SellPage: React.FC = () => {
   const {
+    firebaseUser,
     profile,
     myApplication,
     myStore,
@@ -36,19 +80,48 @@ export const SellPage: React.FC = () => {
     unreadMessagesCount,
     promotions,
     submitPromotion,
+    pushToast,
   } = useMarketplace();
   const navigate = useNavigate();
 
   const [tab, setTab] = useState<VendorTab>('overview');
+  const [editingApplication, setEditingApplication] = useState(false);
+  const [step, setStep] = useState<number>(1);
+  const [submitting, setSubmitting] = useState(false);
+  const [resendingEmail, setResendingEmail] = useState(false);
+  const [refreshingEmail, setRefreshingEmail] = useState(false);
+  const [emailVerifiedLocal, setEmailVerifiedLocal] = useState<boolean>(
+    Boolean(firebaseUser?.emailVerified)
+  );
+  const [formError, setFormError] = useState<string | null>(null);
 
-  // Onboarding form state
-  const [bizName, setBizName] = useState('');
-  const [bizDesc, setBizDesc] = useState('');
-  const [bizCat, setBizCat] = useState('Fashion');
-  const [bizPhone, setBizPhone] = useState(profile?.phone || '');
-  const [bizEmail, setBizEmail] = useState(profile?.email || '');
-  const [bizLoc, setBizLoc] = useState('Oye-Ekiti');
-  const [kycNote, setKycNote] = useState('');
+  // Stable draft application ID so evidence uploads map cleanly to the same Storage folder
+  const stableAppIdRef = useRef<string>(myApplication?.id || createSafeId('app'));
+  const activeAppId = myApplication?.id || stableAppIdRef.current;
+
+  // Onboarding wizard state
+  const [fullName, setFullName] = useState(
+    myApplication?.fullName || profile?.displayName || ''
+  );
+  const [bizPhone, setBizPhone] = useState(
+    myApplication?.phoneNumber || myApplication?.contactPhone || profile?.phone || ''
+  );
+  const [bizName, setBizName] = useState(myApplication?.businessName || '');
+  const [vendorType, setVendorType] = useState<VendorType>(
+    myApplication?.vendorType || 'individual'
+  );
+  const [bizCat, setBizCat] = useState(myApplication?.category || 'Fashion');
+  const [bizDesc, setBizDesc] = useState(myApplication?.description || '');
+  const [bizLoc, setBizLoc] = useState(myApplication?.location || 'Oye-Ekiti');
+  const [bizAddress, setBizAddress] = useState(myApplication?.address || '');
+  const [offerings, setOfferings] = useState(myApplication?.offerings || '');
+  const [cacNumber, setCacNumber] = useState(myApplication?.cacNumber || '');
+  const [kycNote, setKycNote] = useState(myApplication?.kycNote || '');
+  const [evidenceFiles, setEvidenceFiles] = useState<VendorEvidenceFile[]>(
+    myApplication?.evidenceFiles || []
+  );
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadingFileName, setUploadingFileName] = useState<string | null>(null);
 
   // Add Product form state
   const [pTitle, setPTitle] = useState('');
@@ -74,6 +147,240 @@ export const SellPage: React.FC = () => {
   const [promoBudget, setPromoBudget] = useState('5000');
   const [promoDays, setPromoDays] = useState('7');
 
+  const isEmailVerified = Boolean(firebaseUser?.emailVerified || emailVerifiedLocal);
+  const accountEmail = firebaseUser?.email || profile?.email || '';
+
+  const effectiveStatus = useMemo(() => {
+    if (myStore?.status === 'suspended' || myApplication?.status === 'suspended') {
+      return 'suspended' as const;
+    }
+    if (myApplication?.status) {
+      return myApplication.status;
+    }
+    if (profile?.vendorStatus && profile.vendorStatus !== 'none') {
+      return profile.vendorStatus;
+    }
+    return null;
+  }, [myApplication?.status, myStore?.status, profile?.vendorStatus]);
+
+  const hydrateFromApplication = (app: VendorApplication) => {
+    stableAppIdRef.current = app.id;
+    setFullName(app.fullName || profile?.displayName || '');
+    setBizPhone(app.phoneNumber || app.contactPhone || profile?.phone || '');
+    setBizName(app.businessName || '');
+    setVendorType(app.vendorType || 'individual');
+    setBizCat(app.category || 'Fashion');
+    setBizDesc(app.description || '');
+    setBizLoc(app.location || 'Oye-Ekiti');
+    setBizAddress(app.address || '');
+    setOfferings(app.offerings || '');
+    setCacNumber(app.cacNumber || '');
+    setKycNote(app.kycNote || '');
+    setEvidenceFiles(app.evidenceFiles || []);
+    setFormError(null);
+    setStep(1);
+    setEditingApplication(true);
+  };
+
+  const handleResendVerification = async () => {
+    if (!firebaseUser || resendingEmail) return;
+    setResendingEmail(true);
+    try {
+      await sendEmailVerification(firebaseUser);
+      pushToast('Verification email sent', `Check ${firebaseUser.email || 'your inbox'}.`, 'success');
+    } catch (err) {
+      pushToast(
+        'Could not send email',
+        err instanceof Error ? err.message : 'Wait a minute and try again.',
+        'error'
+      );
+    } finally {
+      setResendingEmail(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    if (!firebaseUser || refreshingEmail) return;
+    setRefreshingEmail(true);
+    try {
+      await firebaseUser.reload();
+      if (firebaseUser.emailVerified) {
+        setEmailVerifiedLocal(true);
+        pushToast('Email verified', 'You can now submit your vendor application.', 'success');
+      } else {
+        pushToast(
+          'Not verified yet',
+          'Open the link sent to your email inbox, then tap refresh.',
+          'info'
+        );
+      }
+    } catch (err) {
+      pushToast(
+        'Could not refresh status',
+        err instanceof Error ? err.message : 'Please try again.',
+        'error'
+      );
+    } finally {
+      setRefreshingEmail(false);
+    }
+  };
+
+  const handleEvidenceUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0 || !profile) return;
+    const remaining = MAX_EVIDENCE_FILES - evidenceFiles.length;
+    if (remaining <= 0) {
+      pushToast('Limit reached', `You can upload up to ${MAX_EVIDENCE_FILES} files.`, 'warning');
+      e.target.value = '';
+      return;
+    }
+
+    const files = Array.from(fileList).slice(0, remaining);
+    for (const file of files) {
+      const validationErr = validateEvidenceFile(file);
+      if (validationErr) {
+        pushToast('Invalid file', `${file.name}: ${validationErr}`, 'error');
+        continue;
+      }
+      setUploadingFileName(file.name);
+      setUploadProgress(0);
+      try {
+        const uploaded = await uploadVendorEvidence({
+          userId: profile.uid,
+          applicationId: activeAppId,
+          file,
+          onProgress: (pct) => setUploadProgress(pct),
+        });
+        setEvidenceFiles((prev) => [...prev, uploaded]);
+        pushToast('File uploaded', file.name, 'success');
+      } catch (err) {
+        console.warn('Evidence upload failed:', err);
+        pushToast(
+          'Upload failed',
+          err instanceof Error
+            ? err.message
+            : 'Firebase Storage may not be enabled or rules need deploying.',
+          'error'
+        );
+      } finally {
+        setUploadProgress(null);
+        setUploadingFileName(null);
+      }
+    }
+    e.target.value = '';
+  };
+
+  const handleRemoveEvidence = async (item: VendorEvidenceFile) => {
+    try {
+      await deleteVendorEvidence(item.path);
+    } catch {
+      // Remove from list even if already deleted remotely
+    }
+    setEvidenceFiles((prev) => prev.filter((f) => f.path !== item.path));
+    pushToast('File removed', item.name, 'info');
+  };
+
+  const validateStep = (targetStep: number): string | null => {
+    if (targetStep === 1) {
+      if (fullName.trim().length < 2) return 'Enter your full name.';
+      if (!accountEmail) return 'Your account must have an email address.';
+      if (bizPhone.trim().length < 7) return 'Enter a valid contact phone number.';
+    }
+    if (targetStep === 2) {
+      if (bizName.trim().length < 2) return 'Enter your store or business name.';
+      if (bizDesc.trim().length < 10) return 'Describe your business in at least 10 characters.';
+      if (bizAddress.trim().length < 3) return 'Enter your store address or service coverage area.';
+      if (offerings.trim().length < 3) return 'List the products or services you plan to offer.';
+    }
+    return null;
+  };
+
+  const handleNextStep = () => {
+    const err = validateStep(step);
+    if (err) {
+      setFormError(err);
+      return;
+    }
+    setFormError(null);
+    setStep((s) => Math.min(4, s + 1));
+  };
+
+  const handleSaveDraft = async () => {
+    setFormError(null);
+    setSubmitting(true);
+    try {
+      const saved = await submitVendorApplication({
+        applicationId: activeAppId,
+        fullName: fullName.trim(),
+        businessName: bizName.trim(),
+        vendorType,
+        description: bizDesc.trim(),
+        category: bizCat,
+        contactPhone: bizPhone.trim(),
+        contactEmail: accountEmail,
+        location: bizLoc,
+        address: bizAddress.trim(),
+        offerings: offerings.trim(),
+        cacNumber: vendorType === 'registered_business' ? cacNumber.trim() : '',
+        evidenceFiles,
+        kycNote: kycNote.trim(),
+        asDraft: true,
+      });
+      if (saved) {
+        stableAppIdRef.current = saved.id;
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const err1 = validateStep(1);
+    if (err1) {
+      setStep(1);
+      setFormError(err1);
+      return;
+    }
+    const err2 = validateStep(2);
+    if (err2) {
+      setStep(2);
+      setFormError(err2);
+      return;
+    }
+    if (!isEmailVerified) {
+      setFormError('Verify your email address before submitting your application.');
+      return;
+    }
+    setFormError(null);
+    setSubmitting(true);
+    try {
+      const saved = await submitVendorApplication({
+        applicationId: activeAppId,
+        fullName: fullName.trim(),
+        businessName: bizName.trim(),
+        vendorType,
+        description: bizDesc.trim(),
+        category: bizCat,
+        contactPhone: bizPhone.trim(),
+        contactEmail: accountEmail,
+        location: bizLoc,
+        address: bizAddress.trim(),
+        offerings: offerings.trim(),
+        cacNumber: vendorType === 'registered_business' ? cacNumber.trim() : '',
+        evidenceFiles,
+        kycNote: kycNote.trim(),
+        asDraft: false,
+      });
+      if (saved) {
+        setEditingApplication(false);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // 1. Unauthenticated view
   if (!profile) {
     return (
       <div className="max-w-lg mx-auto px-4 pt-12">
@@ -83,7 +390,7 @@ export const SellPage: React.FC = () => {
           </div>
           <h1 className="text-2xl font-extrabold text-[#172C35]">Sell on YardPlug</h1>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Sign in or preview the vendor demo to apply for a store, list products, and manage service bookings.
+            Sign in with Google or email to apply for a verified vendor store, list products, and manage service bookings.
           </p>
           <button
             type="button"
@@ -97,174 +404,854 @@ export const SellPage: React.FC = () => {
     );
   }
 
-  // Pending application status view (never allowed to publish public listings)
-  if (profile.vendorStatus === 'pending' || (myApplication && myApplication.status === 'pending')) {
+  // 2. Suspended / Restricted Vendor view (preserves existing order & booking history read-only)
+  if (effectiveStatus === 'suspended') {
+    const existingOrders = orders.filter((o) =>
+      myStore ? o.storeId === myStore.id : o.vendorUid === profile.uid
+    );
+    const existingBookings = bookings.filter((b) =>
+      myStore ? b.storeId === myStore.id : b.vendorUid === profile.uid
+    );
+
     return (
-      <div className="max-w-xl mx-auto px-4 pt-10 space-y-4">
-        <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center space-y-3">
-          <div className="w-14 h-14 rounded-2xl bg-[#B8E34A]/50 text-[#172C35] mx-auto flex items-center justify-center">
-            <Clock className="w-7 h-7" />
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10 space-y-6">
+        <div className="bg-white border border-rose-200 rounded-3xl p-6 sm:p-8 space-y-4">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="text-xl sm:text-2xl font-extrabold text-[#172C35]">
+                  {myStore?.name || myApplication?.businessName || 'Vendor Account'}
+                </h1>
+                <p className="text-xs text-slate-500 mt-0.5">Publishing and new orders are paused</p>
+              </div>
+            </div>
+            <VerificationBadge status="suspended" size="md" />
           </div>
-          <h1 className="text-2xl font-extrabold text-[#172C35]">Application under review</h1>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            Your store application for <strong>{myApplication?.businessName || 'your business'}</strong> is awaiting admin approval. Public product and service publishing stays locked until approved.
-          </p>
-          {myApplication && (
-            <p className="text-xs text-slate-500 pt-2">
-              Submitted {formatDateUTC(myApplication.createdAt)} · {myApplication.location}
+
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
+            <p className="font-semibold">Account restricted</p>
+            <p className="mt-1 text-rose-800">
+              {myApplication?.rejectionReason ||
+                myApplication?.reviewNote ||
+                'Your vendor store is currently suspended. Contact YardPlug support if you believe this is a mistake.'}
             </p>
-          )}
+          </div>
+
+          <p className="text-xs text-slate-600 leading-relaxed">
+            You cannot publish new listings or accept new orders or bookings while suspended. All existing order, booking, and payment records remain intact below for your reference.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            <h2 className="text-sm font-bold text-[#172C35]">
+              Existing orders ({existingOrders.length})
+            </h2>
+            {existingOrders.length === 0 ? (
+              <p className="text-xs text-slate-500">No historical orders found.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {existingOrders.slice(0, 10).map((o) => (
+                  <div key={o.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#172C35] truncate">{o.customerName}</p>
+                      <p className="text-[11px] text-slate-500 truncate">{o.itemsSummary}</p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="text-xs font-bold tabular-nums">{formatNaira(o.totalKobo)}</p>
+                      <p className="text-[11px] capitalize text-slate-500">{o.status}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            <h2 className="text-sm font-bold text-[#172C35]">
+              Existing bookings ({existingBookings.length})
+            </h2>
+            {existingBookings.length === 0 ? (
+              <p className="text-xs text-slate-500">No historical bookings found.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {existingBookings.slice(0, 10).map((b) => (
+                  <div key={b.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#172C35] truncate">{b.serviceTitle}</p>
+                      <p className="text-[11px] text-slate-500 truncate">{b.appointmentSlot}</p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="text-xs font-bold tabular-nums">{formatNaira(b.priceKobo)}</p>
+                      <p className="text-[11px] capitalize text-slate-500">{b.status}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     );
   }
 
-  // Vendor Onboarding Form for unapproved users
-  if (profile.vendorStatus !== 'approved' || !myStore) {
-    const handleApply = async (e: React.FormEvent) => {
-      e.preventDefault();
-      await submitVendorApplication({
-        businessName: bizName.trim(),
-        description: bizDesc.trim(),
-        category: bizCat,
-        contactPhone: bizPhone.trim(),
-        contactEmail: bizEmail.trim(),
-        location: bizLoc,
-        kycNote: kycNote.trim(),
-      });
-    };
+  // 3. Pending Review / Under Review status view
+  if (
+    !editingApplication &&
+    (effectiveStatus === 'pending' || effectiveStatus === 'under_review')
+  ) {
+    const isUnderReview = effectiveStatus === 'under_review';
+    return (
+      <div className="max-w-xl mx-auto px-4 pt-8 sm:pt-10 space-y-4">
+        <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-5">
+          <div className="flex flex-col items-center text-center space-y-3">
+            <div
+              className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
+                isUnderReview
+                  ? 'bg-blue-50 text-[#2457D6]'
+                  : 'bg-amber-50 text-amber-700'
+              }`}
+            >
+              {isUnderReview ? <SearchCheck className="w-7 h-7" /> : <Clock className="w-7 h-7" />}
+            </div>
+            <VerificationBadge status={effectiveStatus} size="md" />
+            <h1 className="text-2xl font-extrabold text-[#172C35]">
+              {isUnderReview ? 'Application under review' : 'Application submitted'}
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed max-w-md">
+              {isUnderReview
+                ? `A YardPlug reviewer is currently checking your application for ${myApplication?.businessName || 'your business'}. We'll notify you as soon as a decision is made.`
+                : `Your application for ${myApplication?.businessName || 'your business'} is awaiting review. Public product and service publishing stays locked until approved.`}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-2">
+            {[
+              { label: 'Submitted', done: true },
+              { label: 'Under Review', done: isUnderReview },
+              { label: 'Decision', done: false },
+            ].map((item, idx) => (
+              <div
+                key={item.label}
+                className={`rounded-xl border px-2 py-2.5 text-center ${
+                  item.done
+                    ? 'border-[#2457D6]/30 bg-[#2457D6]/5 text-[#172C35]'
+                    : 'border-slate-200 bg-slate-50 text-slate-500'
+                }`}
+              >
+                <p className="text-[11px] font-bold">
+                  {idx + 1}. {item.label}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {myApplication && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5 text-xs text-slate-600">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Store name</span>
+                <span className="font-semibold text-[#172C35]">{myApplication.businessName}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Category</span>
+                <span className="font-semibold text-[#172C35]">{myApplication.category}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Location</span>
+                <span className="font-semibold text-[#172C35]">{myApplication.location}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Contact phone (unverified)</span>
+                <span className="font-semibold text-[#172C35]">{myApplication.contactPhone}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Files attached</span>
+                <span className="font-semibold text-[#172C35]">
+                  {myApplication.evidenceFiles?.length || 0}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Submitted</span>
+                <span className="font-semibold text-[#172C35]">
+                  {formatDateUTC(myApplication.submittedAt || myApplication.createdAt)}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-center pt-1">
+            <Link
+              to="/notifications"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2457D6] hover:underline"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              Check notifications for updates
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 4. More Info Required or Rejected view (allows editing & resubmitting)
+  if (
+    !editingApplication &&
+    myApplication &&
+    (effectiveStatus === 'more_info_required' || effectiveStatus === 'rejected')
+  ) {
+    const isMoreInfo = effectiveStatus === 'more_info_required';
+    const feedback = isMoreInfo
+      ? myApplication.infoRequestNote || myApplication.reviewNote
+      : myApplication.rejectionReason || myApplication.reviewNote;
 
     return (
-      <div className="max-w-2xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 space-y-6">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35]">
-            Open your YardPlug store
-          </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Submit your store details for review. Approved vendors can list both products and bookable services.
-          </p>
-        </div>
-
-        <form onSubmit={handleApply} className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="v-name">
-              Business / store name
-            </label>
-            <input
-              id="v-name"
-              required
-              minLength={2}
-              value={bizName}
-              onChange={(e) => setBizName(e.target.value)}
-              placeholder="e.g., Oye Sneakers Studio"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
-            />
+      <div className="max-w-xl mx-auto px-4 pt-8 sm:pt-10 space-y-4">
+        <div
+          className={`bg-white border rounded-3xl p-6 sm:p-8 space-y-5 ${
+            isMoreInfo ? 'border-orange-200' : 'border-rose-200'
+          }`}
+        >
+          <div className="flex flex-col items-center text-center space-y-3">
+            <div
+              className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
+                isMoreInfo ? 'bg-orange-50 text-orange-700' : 'bg-rose-50 text-rose-700'
+              }`}
+            >
+              {isMoreInfo ? <AlertCircle className="w-7 h-7" /> : <XCircle className="w-7 h-7" />}
+            </div>
+            <VerificationBadge status={effectiveStatus} size="md" />
+            <h1 className="text-2xl font-extrabold text-[#172C35]">
+              {isMoreInfo ? 'Additional details requested' : 'Application not approved'}
+            </h1>
+            <p className="text-sm text-slate-600">
+              {myApplication.businessName} · Updated {formatDateUTC(myApplication.updatedAt)}
+            </p>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="v-desc">
-              Business description
-            </label>
-            <textarea
-              id="v-desc"
-              required
-              minLength={10}
-              rows={3}
-              value={bizDesc}
-              onChange={(e) => setBizDesc(e.target.value)}
-              placeholder="Describe what you sell or what services you provide..."
-              className="w-full p-3 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="v-cat">
-                Primary category
-              </label>
-              <select
-                id="v-cat"
-                value={bizCat}
-                onChange={(e) => setBizCat(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm bg-white focus:border-[#2457D6] focus:outline-none"
-              >
-                {categories.map((c) => (
-                  <option key={c.id} value={c.name}>{c.name}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="v-loc">
-                Location
-              </label>
-              <select
-                id="v-loc"
-                value={bizLoc}
-                onChange={(e) => setBizLoc(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm bg-white focus:border-[#2457D6] focus:outline-none"
-              >
-                {NIGERIA_LOCATIONS.map((l) => (
-                  <option key={l} value={l}>{l}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="v-phone">
-                Contact phone
-              </label>
-              <input
-                id="v-phone"
-                required
-                minLength={7}
-                value={bizPhone}
-                onChange={(e) => setBizPhone(e.target.value)}
-                placeholder="0803 000 0000"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="v-email">
-                Business email
-              </label>
-              <input
-                id="v-email"
-                type="email"
-                required
-                value={bizEmail}
-                onChange={(e) => setBizEmail(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="v-kyc">
-              Identification / KYC note (placeholder)
-            </label>
-            <input
-              id="v-kyc"
-              value={kycNote}
-              onChange={(e) => setKycNote(e.target.value)}
-              placeholder="e.g., Valid NIN or student/business ID available for manual verification"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
-            />
+          <div
+            className={`rounded-2xl border p-4 text-sm ${
+              isMoreInfo
+                ? 'border-orange-200 bg-orange-50 text-orange-950'
+                : 'border-rose-200 bg-rose-50 text-rose-950'
+            }`}
+          >
+            <p className="text-xs font-bold uppercase tracking-wide opacity-75">
+              {isMoreInfo ? 'Reviewer request' : 'Reason for decision'}
+            </p>
+            <p className="mt-1 leading-relaxed">
+              {feedback || 'Please review your application details and resubmit with clearer information.'}
+            </p>
           </div>
 
           <button
-            type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors"
+            type="button"
+            onClick={() => hydrateFromApplication(myApplication)}
+            className="w-full min-h-[48px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors inline-flex items-center justify-center gap-2"
           >
-            Submit vendor application
+            Update &amp; resubmit application
+            <ArrowRight className="w-4 h-4" />
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  // 5. Multi-step Vendor Onboarding Wizard (none, draft, or editing resubmission)
+  if (effectiveStatus !== 'approved' || !myStore || editingApplication) {
+    const progressPercent = Math.round((step / WIZARD_STEPS.length) * 100);
+    const isResubmitting =
+      myApplication && ['more_info_required', 'rejected'].includes(myApplication.status);
+
+    return (
+      <div className="max-w-2xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 pb-12 space-y-5">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <p className="text-xs font-semibold text-[#2457D6]">
+              {isResubmitting ? 'Resubmit Verification' : 'Vendor Verification'}
+            </p>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35] mt-0.5">
+              {isResubmitting ? 'Update your application' : 'Open your YardPlug store'}
+            </h1>
+            <p className="text-sm text-slate-600 mt-1">
+              Free manual verification — no SMS fees, no NIN required by default.
+            </p>
+          </div>
+          {myApplication && (
+            <VerificationBadge status={myApplication.status} />
+          )}
+        </div>
+
+        {/* Email Verification Gate Banner */}
+        {!isEmailVerified && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 space-y-3">
+            <div className="flex items-start gap-3">
+              <MailCheck className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="text-sm text-amber-950">
+                <p className="font-bold">Verify your email before submitting</p>
+                <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
+                  You can save a draft now, but <strong>{accountEmail}</strong> must be verified before you submit for review.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 pl-8">
+              <button
+                type="button"
+                disabled={resendingEmail}
+                onClick={() => void handleResendVerification()}
+                className="min-h-[36px] px-3.5 rounded-xl bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-60"
+              >
+                {resendingEmail ? 'Sending...' : 'Resend verification email'}
+              </button>
+              <button
+                type="button"
+                disabled={refreshingEmail}
+                onClick={() => void handleRefreshVerification()}
+                className="min-h-[36px] px-3.5 rounded-xl border border-amber-300 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingEmail ? 'animate-spin' : ''}`} />
+                I&apos;ve verified — refresh
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Progress Indicator */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
+            <span>Step {step} of {WIZARD_STEPS.length}</span>
+            <span className="tabular-nums text-[#2457D6]">{progressPercent}% complete</span>
+          </div>
+          <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full bg-[#2457D6] rounded-full transition-all duration-300"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+          <div className="grid grid-cols-4 gap-2">
+            {WIZARD_STEPS.map((s) => {
+              const active = s.id === step;
+              const completed = s.id < step;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => {
+                    if (s.id <= step) {
+                      setFormError(null);
+                      setStep(s.id);
+                    }
+                  }}
+                  className={`rounded-xl py-2 px-1 text-[11px] sm:text-xs font-semibold transition-colors truncate ${
+                    active
+                      ? 'bg-[#172C35] text-white'
+                      : completed
+                        ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        : 'bg-slate-50 text-slate-400'
+                  }`}
+                >
+                  {completed ? '✓ ' : `${s.id}. `}{s.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Form Card */}
+        <form onSubmit={handleSubmitApplication} className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 space-y-5">
+          {formError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              {formError}
+            </div>
+          )}
+
+          {step === 1 && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-[#172C35]">Applicant &amp; contact details</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tell us who manages this store so reviewers can contact you if needed.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="v-fullname">
+                  Full name <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="v-fullname"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="e.g., Adewale Ogunleye"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-slate-700" htmlFor="v-email">
+                    Email address (from your account)
+                  </label>
+                  <span
+                    className={`text-[11px] font-semibold inline-flex items-center gap-1 ${
+                      isEmailVerified ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {isEmailVerified ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Verified
+                      </>
+                    ) : (
+                      <>
+                        <AlertCircle className="w-3.5 h-3.5" /> Unverified
+                      </>
+                    )}
+                  </span>
+                </div>
+                <input
+                  id="v-email"
+                  type="email"
+                  readOnly
+                  value={accountEmail}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-600 cursor-not-allowed"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
+                  <label className="text-xs font-semibold text-slate-700" htmlFor="v-phone">
+                    Phone number <span className="text-rose-600">*</span>
+                  </label>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    Contact only — not verified via SMS
+                  </span>
+                </div>
+                <input
+                  id="v-phone"
+                  type="tel"
+                  required
+                  value={bizPhone}
+                  onChange={(e) => setBizPhone(e.target.value)}
+                  placeholder="e.g., 0803 000 0000"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Used strictly for order coordination and manual review contact.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-[#172C35]">Business details</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Students and individual sellers do not need CAC registration.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="v-name">
+                  Store or business name <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="v-name"
+                  required
+                  value={bizName}
+                  onChange={(e) => setBizName(e.target.value)}
+                  placeholder="e.g., Oye Sneakers Studio"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <p className="text-xs font-semibold text-slate-700 mb-2">
+                  Vendor type <span className="text-rose-600">*</span>
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(
+                    [
+                      {
+                        value: 'individual' as const,
+                        title: 'Individual',
+                        desc: 'Student entrepreneur, freelancer, or solo seller',
+                        icon: UserIcon,
+                      },
+                      {
+                        value: 'registered_business' as const,
+                        title: 'Registered Business',
+                        desc: 'Formal shop or company (CAC optional)',
+                        icon: Building2,
+                      },
+                    ]
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const active = vendorType === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setVendorType(opt.value)}
+                        className={`text-left rounded-2xl border p-3.5 transition-colors flex items-start gap-3 ${
+                          active
+                            ? 'border-[#2457D6] bg-[#2457D6]/5'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <div
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                            active ? 'bg-[#2457D6] text-white' : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold text-[#172C35]">{opt.title}</p>
+                          <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                            {opt.desc}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="v-cat">
+                    Business category <span className="text-rose-600">*</span>
+                  </label>
+                  <select
+                    id="v-cat"
+                    value={bizCat}
+                    onChange={(e) => setBizCat(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm bg-white focus:border-[#2457D6] focus:outline-none"
+                  >
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.name}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="v-loc">
+                    Operating location <span className="text-rose-600">*</span>
+                  </label>
+                  <select
+                    id="v-loc"
+                    value={bizLoc}
+                    onChange={(e) => setBizLoc(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm bg-white focus:border-[#2457D6] focus:outline-none"
+                  >
+                    {NIGERIA_LOCATIONS.map((l) => (
+                      <option key={l} value={l}>{l}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="v-address">
+                  Store address or service coverage area <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="v-address"
+                  required
+                  value={bizAddress}
+                  onChange={(e) => setBizAddress(e.target.value)}
+                  placeholder="e.g., Phase 1 Hostel, FUOYE Gate, or delivery across Oye-Ekiti"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="v-desc">
+                  Short business description <span className="text-rose-600">*</span>
+                </label>
+                <textarea
+                  id="v-desc"
+                  required
+                  rows={3}
+                  maxLength={600}
+                  value={bizDesc}
+                  onChange={(e) => setBizDesc(e.target.value)}
+                  placeholder="Briefly describe your store, experience, and how you fulfill orders..."
+                  className="w-full p-3 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-400 text-right tabular-nums">
+                  {bizDesc.length}/600
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="v-offerings">
+                  Products or services you intend to offer <span className="text-rose-600">*</span>
+                </label>
+                <textarea
+                  id="v-offerings"
+                  required
+                  rows={2}
+                  maxLength={500}
+                  value={offerings}
+                  onChange={(e) => setOfferings(e.target.value)}
+                  placeholder="e.g., Sneakers, slides, thrifted hoodies, or knotless braids and home service"
+                  className="w-full p-3 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+                />
+              </div>
+
+              {vendorType === 'registered_business' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="v-cac">
+                    CAC registration number (optional)
+                  </label>
+                  <input
+                    id="v-cac"
+                    maxLength={40}
+                    value={cacNumber}
+                    onChange={(e) => setCacNumber(e.target.value)}
+                    placeholder="e.g., BN 1234567 or RC 1234567"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {step === 3 && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-[#172C35]">Portfolio &amp; work examples</h2>
+                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                  Optional: share product photos, portfolio samples, or previous work so reviewers can verify your storefront is genuine.
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 flex items-start gap-2.5 text-xs text-slate-600">
+                <Lock className="w-4 h-4 text-[#2457D6] shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  <strong>Privacy protected:</strong> We do <strong>not</strong> ask for NIN or national ID documents by default. Uploaded files are stored privately and visible only to you and authorized YardPlug administrators.
+                </p>
+              </div>
+
+              <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50/50 hover:bg-slate-50 hover:border-[#2457D6]/50 transition-colors px-4 py-8 cursor-pointer text-center">
+                <UploadCloud className="w-8 h-8 text-[#2457D6] mb-2" />
+                <p className="text-sm font-bold text-[#172C35]">
+                  Tap to upload photos or portfolio PDF
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  JPG, PNG, WebP, or PDF · Max 5 MB each · Up to {MAX_EVIDENCE_FILES} files
+                </p>
+                <input
+                  type="file"
+                  multiple
+                  accept="image/jpeg,image/png,image/webp,application/pdf"
+                  onChange={(e) => void handleEvidenceUpload(e)}
+                  disabled={evidenceFiles.length >= MAX_EVIDENCE_FILES || uploadProgress !== null}
+                  className="sr-only"
+                />
+              </label>
+
+              {uploadProgress !== null && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-blue-900">
+                    <span className="truncate">Uploading {uploadingFileName}...</span>
+                    <span className="tabular-nums">{uploadProgress}%</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-blue-200 overflow-hidden">
+                    <div
+                      className="h-full bg-[#2457D6] transition-all"
+                      style={{ width: `${uploadProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {evidenceFiles.length > 0 && (
+                <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200">
+                  {evidenceFiles.map((file) => {
+                    const isPdf = file.contentType === 'application/pdf';
+                    return (
+                      <div key={file.path} className="p-3 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                            {isPdf ? <FileText className="w-4 h-4" /> : <ImageIcon className="w-4 h-4" />}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[#172C35] truncate">{file.name}</p>
+                            <p className="text-[11px] text-slate-500">{formatFileSize(file.sizeBytes)}</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveEvidence(file)}
+                          aria-label={`Remove ${file.name}`}
+                          className="p-2 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="v-kyc">
+                  Optional note for reviewer
+                </label>
+                <input
+                  id="v-kyc"
+                  maxLength={240}
+                  value={kycNote}
+                  onChange={(e) => setKycNote(e.target.value)}
+                  placeholder="e.g., Instagram handle, campus stall location, or helpful context"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
+          {step === 4 && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-[#172C35]">Review &amp; submit</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Double-check your details before sending your application to the YardPlug team.
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 divide-y divide-slate-100 text-xs">
+                <div className="p-3.5 flex justify-between gap-3">
+                  <span className="text-slate-500">Full name</span>
+                  <span className="font-semibold text-[#172C35] text-right">{fullName}</span>
+                </div>
+                <div className="p-3.5 flex justify-between gap-3">
+                  <span className="text-slate-500">Email</span>
+                  <span className="font-semibold text-[#172C35] text-right">
+                    {accountEmail} ({isEmailVerified ? 'verified' : 'unverified'})
+                  </span>
+                </div>
+                <div className="p-3.5 flex justify-between gap-3">
+                  <span className="text-slate-500">Phone (unverified)</span>
+                  <span className="font-semibold text-[#172C35] text-right">{bizPhone}</span>
+                </div>
+                <div className="p-3.5 flex justify-between gap-3">
+                  <span className="text-slate-500">Store / business</span>
+                  <span className="font-semibold text-[#172C35] text-right">{bizName}</span>
+                </div>
+                <div className="p-3.5 flex justify-between gap-3">
+                  <span className="text-slate-500">Type &amp; category</span>
+                  <span className="font-semibold text-[#172C35] text-right">
+                    {vendorType === 'registered_business' ? 'Registered Business' : 'Individual'} · {bizCat}
+                  </span>
+                </div>
+                <div className="p-3.5 flex justify-between gap-3">
+                  <span className="text-slate-500">Location</span>
+                  <span className="font-semibold text-[#172C35] text-right">
+                    {bizLoc} — {bizAddress}
+                  </span>
+                </div>
+                <div className="p-3.5 space-y-1">
+                  <span className="text-slate-500 block">Description</span>
+                  <p className="text-[#172C35] leading-relaxed">{bizDesc}</p>
+                </div>
+                <div className="p-3.5 space-y-1">
+                  <span className="text-slate-500 block">Offerings</span>
+                  <p className="text-[#172C35] leading-relaxed">{offerings}</p>
+                </div>
+                {vendorType === 'registered_business' && cacNumber && (
+                  <div className="p-3.5 flex justify-between gap-3">
+                    <span className="text-slate-500">CAC number</span>
+                    <span className="font-semibold text-[#172C35] text-right">{cacNumber}</span>
+                  </div>
+                )}
+                <div className="p-3.5 flex justify-between gap-3">
+                  <span className="text-slate-500">Evidence files</span>
+                  <span className="font-semibold text-[#172C35] text-right">
+                    {evidenceFiles.length} file{evidenceFiles.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                By submitting, you confirm this information is accurate. Public product and service listings remain locked until an administrator approves your store. Approval confirms required checks were completed and does not guarantee product quality or vendor performance.
+              </p>
+            </div>
+          )}
+
+          {/* Navigation Controls */}
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+            <div className="flex items-center gap-2">
+              {step > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormError(null);
+                    setStep((s) => Math.max(1, s - 1));
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-[#172C35] hover:bg-slate-50 inline-flex items-center gap-1.5"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  Back
+                </button>
+              )}
+              {editingApplication && (
+                <button
+                  type="button"
+                  onClick={() => setEditingApplication(false)}
+                  className="min-h-[44px] px-4 rounded-xl text-xs sm:text-sm font-semibold text-slate-500 hover:text-[#172C35]"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={submitting || uploadProgress !== null}
+                onClick={() => void handleSaveDraft()}
+                className="flex-1 sm:flex-none min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-[#172C35] hover:bg-slate-50 inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                <Save className="w-4 h-4" />
+                Save draft
+              </button>
+
+              {step < 4 ? (
+                <button
+                  type="button"
+                  onClick={handleNextStep}
+                  className="flex-1 sm:flex-none min-h-[44px] px-5 rounded-xl bg-[#2457D6] text-white text-xs sm:text-sm font-bold hover:bg-[#1B46B3] inline-flex items-center justify-center gap-1.5"
+                >
+                  Continue
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={submitting || uploadProgress !== null || !isEmailVerified}
+                  className="flex-1 sm:flex-none min-h-[44px] px-5 rounded-xl bg-[#2457D6] text-white text-xs sm:text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {submitting
+                    ? 'Submitting...'
+                    : isResubmitting
+                      ? 'Resubmit application'
+                      : 'Submit application'}
+                </button>
+              )}
+            </div>
+          </div>
         </form>
       </div>
     );
   }
 
-  // Approved Vendor Dashboard
+  // 6. Approved & Active Vendor Dashboard
   const myProducts = products.filter((p) => p.storeId === myStore.id);
   const myServices = services.filter((s) => s.storeId === myStore.id);
   const myOrders = orders.filter((o) => o.storeId === myStore.id);
@@ -317,11 +1304,17 @@ export const SellPage: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold text-[#2457D6]">Vendor Dashboard</p>
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className="text-xs font-semibold text-[#2457D6]">Vendor Dashboard</p>
+            <VerificationBadge status="approved" />
+          </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35]">{myStore.name}</h1>
-          <p className="text-xs font-medium text-slate-500 mt-1">
+          <p className="text-xs font-medium text-slate-500">
             {myStore.location} · {myStore.category}
+          </p>
+          <p className="text-[11px] text-slate-400">
+            Verified means required checks were completed by YardPlug and does not guarantee product quality or vendor performance.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">

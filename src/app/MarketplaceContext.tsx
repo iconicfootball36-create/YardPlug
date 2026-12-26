@@ -81,6 +81,9 @@ import {
   UserInterests,
   UserProfile,
   VendorApplication,
+  VendorApplicationStatus,
+  VendorEvidenceFile,
+  VendorType,
 } from '../types/marketplace';
 import { createSafeId } from '../utils/format';
 import { toIsoString } from '../utils/time';
@@ -273,14 +276,22 @@ interface MarketplaceContextValue {
   myApplication: VendorApplication | null;
   myStore: Store | null;
   submitVendorApplication: (input: {
+    applicationId?: string;
+    fullName: string;
     businessName: string;
+    vendorType: VendorType;
     description: string;
     category: string;
     contactPhone: string;
     contactEmail: string;
     location: string;
+    address?: string;
+    offerings?: string;
+    cacNumber?: string;
+    evidenceFiles?: VendorEvidenceFile[];
     kycNote?: string;
-  }) => Promise<void>;
+    asDraft?: boolean;
+  }) => Promise<VendorApplication | null>;
   addVendorProduct: (input: Omit<Product, 'id' | 'storeId' | 'ownerUid' | 'vendorName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   updateVendorProduct: (productId: string, patch: Partial<Product>) => Promise<void>;
   removeVendorProduct: (productId: string) => Promise<void>;
@@ -291,8 +302,13 @@ interface MarketplaceContextValue {
   // Admin
   reports: Report[];
   auditLogs: AdminAuditLog[];
+  startReviewVendorApplication: (appId: string) => Promise<void>;
+  requestMoreInfoVendorApplication: (appId: string, note: string) => Promise<void>;
   approveVendorApplication: (appId: string, note?: string) => Promise<void>;
-  rejectVendorApplication: (appId: string, note?: string) => Promise<void>;
+  rejectVendorApplication: (appId: string, reason?: string) => Promise<void>;
+  suspendVendor: (appId: string, reason: string) => Promise<void>;
+  restoreVendor: (appId: string, note?: string) => Promise<void>;
+  addVendorInternalNote: (appId: string, text: string) => Promise<void>;
   moderateListing: (type: 'product' | 'service', id: string, status: 'active' | 'paused' | 'removed') => Promise<void>;
   submitReport: (targetId: string, targetType: Report['targetType'], reason: string) => Promise<void>;
   resolveReport: (reportId: string, status: Report['status']) => Promise<void>;
@@ -591,19 +607,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const loadStaticScoped = async () => {
       try {
-        const [appSnap, orderSnap, bookSnap, prefSnap, interestSnap] = await Promise.all([
-          getDocs(query(collection(db, 'vendorApplications'), where('applicantUid', '==', uid), limit(20))),
+        const [orderSnap, bookSnap, prefSnap, interestSnap] = await Promise.all([
           getDocs(query(collection(db, 'orders'), where('buyerUid', '==', uid), limit(40))),
           getDocs(query(collection(db, 'bookings'), where('buyerUid', '==', uid), limit(40))),
           getDoc(doc(db, 'notificationPreferences', uid)),
           getDoc(doc(db, 'userInterests', uid)),
         ]);
 
-        if (!appSnap.empty) {
-          setVendorApplications(
-            appSnap.docs.map((d) => ({ ...(d.data() as VendorApplication), id: d.id }))
-          );
-        }
         if (!orderSnap.empty) {
           setOrders(orderSnap.docs.map((d) => ({ ...(d.data() as Order), id: d.id })));
         }
@@ -805,11 +815,81 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       () => {}
     );
 
-    // Admin-only listeners for Campaigns, Delivery Logs & Failed Jobs
+    // Real-time Vendor Applications listener (admin sees every application, users see their own)
+    const vendorAppsQuery = isAdminFlag
+      ? query(collection(db, 'vendorApplications'), limit(100))
+      : query(collection(db, 'vendorApplications'), where('applicantUid', '==', uid), limit(20));
+    const unsubVendorApps = onSnapshot(
+      vendorAppsQuery,
+      (snap) => {
+        const list: VendorApplication[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            applicantUid: String(data.applicantUid || data.userId || ''),
+            userId: data.userId ? String(data.userId) : undefined,
+            fullName: data.fullName ? String(data.fullName) : undefined,
+            businessName: String(data.businessName || ''),
+            vendorType: (data.vendorType as VendorType | undefined) || undefined,
+            description: String(data.description || ''),
+            category: String(data.category || ''),
+            contactPhone: String(data.contactPhone || data.phoneNumber || ''),
+            phoneNumber: data.phoneNumber ? String(data.phoneNumber) : undefined,
+            contactEmail: String(data.contactEmail || data.email || ''),
+            email: data.email ? String(data.email) : undefined,
+            location: String(data.location || ''),
+            address: data.address ? String(data.address) : undefined,
+            offerings: data.offerings ? String(data.offerings) : undefined,
+            cacNumber: data.cacNumber ? String(data.cacNumber) : undefined,
+            evidenceFiles: Array.isArray(data.evidenceFiles)
+              ? (data.evidenceFiles as VendorEvidenceFile[])
+              : undefined,
+            logoUrl: data.logoUrl ? String(data.logoUrl) : undefined,
+            kycNote: data.kycNote ? String(data.kycNote) : undefined,
+            status: (data.status as VendorApplicationStatus) || 'pending',
+            reviewNote: data.reviewNote ? String(data.reviewNote) : undefined,
+            rejectionReason: data.rejectionReason ? String(data.rejectionReason) : undefined,
+            infoRequestNote: data.infoRequestNote ? String(data.infoRequestNote) : undefined,
+            submittedAt: data.submittedAt ? toIsoString(data.submittedAt) : undefined,
+            reviewedAt: data.reviewedAt ? toIsoString(data.reviewedAt) : undefined,
+            reviewedBy: data.reviewedBy ? String(data.reviewedBy) : undefined,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setVendorApplications(list);
+      },
+      (err) => {
+        console.warn('Vendor applications listener error:', err);
+      }
+    );
+
+    // Admin-only listeners for Campaigns, Delivery Logs, Failed Jobs & Audit Logs
     let unsubCampaigns: (() => void) | undefined;
     let unsubLogs: (() => void) | undefined;
     let unsubJobs: (() => void) | undefined;
+    let unsubAuditLogs: (() => void) | undefined;
     if (isAdminFlag) {
+      unsubAuditLogs = onSnapshot(
+        query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) => {
+          setAuditLogs(
+            snap.docs.map((d) => {
+              const data = d.data() as Record<string, unknown>;
+              return {
+                id: d.id,
+                adminUid: String(data.adminUid || ''),
+                action: String(data.action || ''),
+                targetPath: String(data.targetPath || ''),
+                note: data.note ? String(data.note) : undefined,
+                createdAt: toIsoString(data.createdAt),
+              };
+            })
+          );
+        },
+        (err) => console.warn('Audit logs listener error:', err)
+      );
       unsubCampaigns = onSnapshot(
         query(collection(db, 'notificationCampaigns'), orderBy('createdAt', 'desc'), limit(40)),
         (snap) => {
@@ -886,9 +966,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       unsubBuyerConvs();
       unsubVendorConvs();
       unsubPromos();
+      unsubVendorApps();
       if (unsubCampaigns) unsubCampaigns();
       if (unsubLogs) unsubLogs();
       if (unsubJobs) unsubJobs();
+      if (unsubAuditLogs) unsubAuditLogs();
     };
   }, [authReady, firebaseUser, isAdminFlag, notificationsLimit]);
 
@@ -1547,56 +1629,150 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const submitVendorApplication = useCallback(
     async (input: {
+      applicationId?: string;
+      fullName: string;
       businessName: string;
+      vendorType: VendorType;
       description: string;
       category: string;
       contactPhone: string;
       contactEmail: string;
       location: string;
+      address?: string;
+      offerings?: string;
+      cacNumber?: string;
+      evidenceFiles?: VendorEvidenceFile[];
       kycNote?: string;
-    }) => {
-      if (!profile) {
+      asDraft?: boolean;
+    }): Promise<VendorApplication | null> => {
+      if (!profile || !firebaseUser) {
         pushToast('Sign in required', 'Create or sign in to an account before applying.', 'warning');
-        return;
+        return null;
       }
-      const id = createSafeId('app');
+      const asDraft = Boolean(input.asDraft);
+      if (!asDraft && !firebaseUser.emailVerified) {
+        pushToast(
+          'Email verification required',
+          'Please verify your email address before submitting your vendor application.',
+          'warning'
+        );
+        return null;
+      }
+
+      const existing = input.applicationId
+        ? vendorApplications.find((a) => a.id === input.applicationId && a.applicantUid === profile.uid)
+        : null;
+      const canUpdateExisting =
+        existing && ['draft', 'more_info_required', 'rejected'].includes(existing.status);
+
+      const id = canUpdateExisting ? existing.id : input.applicationId || createSafeId('app');
       const now = new Date().toISOString();
-      const application: VendorApplication = {
-        id,
-        applicantUid: profile.uid,
-        ...input,
-        status: 'pending',
-        createdAt: now,
-        updatedAt: now,
+      const targetStatus: VendorApplicationStatus = asDraft ? 'draft' : 'pending';
+
+      const payload: Record<string, unknown> = {
+        userId: profile.uid,
+        fullName: input.fullName.trim().slice(0, 100),
+        businessName: input.businessName.trim().slice(0, 100),
+        vendorType: input.vendorType,
+        description: input.description.trim().slice(0, 600),
+        category: input.category.trim().slice(0, 60),
+        contactPhone: input.contactPhone.trim().slice(0, 32),
+        phoneNumber: input.contactPhone.trim().slice(0, 32),
+        contactEmail: (firebaseUser.email || input.contactEmail).trim().slice(0, 160),
+        email: (firebaseUser.email || input.contactEmail).trim().slice(0, 160),
+        location: input.location.trim().slice(0, 120),
+        address: (input.address || '').trim().slice(0, 240),
+        offerings: (input.offerings || '').trim().slice(0, 500),
+        cacNumber:
+          input.vendorType === 'registered_business'
+            ? (input.cacNumber || '').trim().slice(0, 40)
+            : '',
+        evidenceFiles: (input.evidenceFiles || []).slice(0, 5),
+        kycNote: (input.kycNote || '').trim().slice(0, 240),
+        status: targetStatus,
+        updatedAt: serverTimestamp(),
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+      if (!asDraft) {
+        payload.submittedAt = serverTimestamp();
+      }
+
+      if (!isDemoMode) {
         try {
-          await setDoc(doc(db, 'vendorApplications', id), {
-            ...application,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          if (canUpdateExisting) {
+            await updateDoc(doc(db, 'vendorApplications', id), payload);
+          } else {
+            await setDoc(doc(db, 'vendorApplications', id), {
+              id,
+              applicantUid: profile.uid,
+              ...payload,
+              createdAt: serverTimestamp(),
+            });
+          }
         } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `vendorApplications/${id}`);
+          pushToast(
+            asDraft ? 'Could not save draft' : 'Could not submit application',
+            err instanceof Error ? err.message : 'Please review your details and try again.',
+            'error'
+          );
+          handleFirestoreError(
+            err,
+            canUpdateExisting ? OperationType.UPDATE : OperationType.CREATE,
+            `vendorApplications/${id}`
+          );
         }
       }
-      setVendorApplications((prev) => [application, ...prev]);
-      setProfile({ ...profile, vendorStatus: 'pending', updatedAt: now });
+
+      const localApp: VendorApplication = {
+        id,
+        applicantUid: profile.uid,
+        userId: profile.uid,
+        fullName: String(payload.fullName),
+        businessName: String(payload.businessName),
+        vendorType: input.vendorType,
+        description: String(payload.description),
+        category: String(payload.category),
+        contactPhone: String(payload.contactPhone),
+        phoneNumber: String(payload.phoneNumber),
+        contactEmail: String(payload.contactEmail),
+        email: String(payload.email),
+        location: String(payload.location),
+        address: String(payload.address || '') || undefined,
+        offerings: String(payload.offerings || '') || undefined,
+        cacNumber: String(payload.cacNumber || '') || undefined,
+        evidenceFiles: (input.evidenceFiles || []).slice(0, 5),
+        kycNote: String(payload.kycNote || '') || undefined,
+        status: targetStatus,
+        rejectionReason: existing?.rejectionReason,
+        infoRequestNote: existing?.infoRequestNote,
+        reviewNote: existing?.reviewNote,
+        submittedAt: asDraft ? existing?.submittedAt : now,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+      };
+
+      setVendorApplications((prev) => {
+        const exists = prev.some((a) => a.id === id);
+        return exists ? prev.map((a) => (a.id === id ? localApp : a)) : [localApp, ...prev];
+      });
+      setProfile({ ...profile, vendorStatus: targetStatus, updatedAt: now });
       pushToast(
-        'Application submitted',
-        'Awaiting admin review. Public listings stay locked until approved.',
+        asDraft ? 'Draft saved' : canUpdateExisting ? 'Application resubmitted' : 'Application submitted',
+        asDraft
+          ? 'You can continue editing anytime before submitting.'
+          : 'Awaiting admin review. Public listings stay locked until approved.',
         'success'
       );
+      return localApp;
     },
-    [firebaseUser, isDemoMode, profile, pushToast]
+    [firebaseUser, isDemoMode, profile, pushToast, vendorApplications]
   );
 
   const addVendorProduct = useCallback(
     async (
       input: Omit<Product, 'id' | 'storeId' | 'ownerUid' | 'vendorName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>
     ) => {
-      if (!profile || !myStore || profile.vendorStatus !== 'approved') {
-        pushToast('Approved vendor required', 'Only approved stores can publish listings.', 'error');
+      if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
+        pushToast('Active verified store required', 'Only approved, active stores can publish listings.', 'error');
         return;
       }
       const id = createSafeId('prod');
@@ -1661,8 +1837,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     async (
       input: Omit<Service, 'id' | 'storeId' | 'ownerUid' | 'providerName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>
     ) => {
-      if (!profile || !myStore || profile.vendorStatus !== 'approved') {
-        pushToast('Approved vendor required', 'Only approved stores can publish services.', 'error');
+      if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
+        pushToast('Active verified store required', 'Only approved, active stores can publish services.', 'error');
         return;
       }
       const id = createSafeId('srv');
@@ -1726,13 +1902,177 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [firebaseUser, isDemoMode, myStore, pushToast]
   );
 
-  // Admin actions
+  // Admin vendor verification actions (all persisted atomically with audit logs + in-app vendor notifications)
+  const queueAdminAuditAndNotif = useCallback(
+    (
+      batch: ReturnType<typeof writeBatch>,
+      params: {
+        appId: string;
+        applicantUid: string;
+        action: string;
+        auditNote: string;
+        notifType: string;
+        notifTitle: string;
+        notifBody: string;
+        eventKey: string;
+      }
+    ) => {
+      const logId = createSafeId('log');
+      batch.set(doc(db, 'adminAuditLogs', logId), {
+        id: logId,
+        adminUid: firebaseUser?.uid || profile?.uid || 'admin',
+        action: params.action.slice(0, 120),
+        targetPath: `vendorApplications/${params.appId}`,
+        note: params.auditNote.slice(0, 400),
+        createdAt: serverTimestamp(),
+      });
+      if (params.applicantUid) {
+        const notifId = `notif_vapp_${params.appId}_${params.eventKey}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+        batch.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: params.applicantUid,
+          type: params.notifType.slice(0, 64),
+          category: 'updates',
+          title: params.notifTitle.slice(0, 120),
+          body: params.notifBody.slice(0, 300),
+          actionUrl: '/sell',
+          sourceEventId: `vendor_app_${params.appId}_${params.eventKey}`.slice(0, 160),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+    },
+    [firebaseUser?.uid, profile?.uid]
+  );
+
+  const startReviewVendorApplication = useCallback(
+    async (appId: string) => {
+      const app = vendorApplications.find((a) => a.id === appId);
+      if (!app || !isAdminFlag || !firebaseUser) return;
+      const now = new Date().toISOString();
+      if (!isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'vendorApplications', appId), {
+            status: 'under_review',
+            reviewedBy: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', app.applicantUid), {
+            vendorStatus: 'under_review',
+            updatedAt: serverTimestamp(),
+          });
+          queueAdminAuditAndNotif(batch, {
+            appId,
+            applicantUid: app.applicantUid,
+            action: 'Started review on vendor application',
+            auditNote: `Moved ${app.businessName} to under review`,
+            notifType: 'vendor_application_under_review',
+            notifTitle: 'Application under review',
+            notifBody: `An admin is currently reviewing your application for ${app.businessName}.`,
+            eventKey: 'under_review',
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('Failed to start review:', err);
+          pushToast('Could not update status', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return;
+        }
+      }
+      setVendorApplications((prev) =>
+        prev.map((a) =>
+          a.id === appId ? { ...a, status: 'under_review', reviewedBy: firebaseUser.uid, updatedAt: now } : a
+        )
+      );
+      pushToast('Marked under review', app.businessName, 'info');
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast, queueAdminAuditAndNotif, vendorApplications]
+  );
+
+  const requestMoreInfoVendorApplication = useCallback(
+    async (appId: string, note: string) => {
+      const app = vendorApplications.find((a) => a.id === appId);
+      if (!app || !isAdminFlag || !firebaseUser) return;
+      const cleanNote = note.trim().slice(0, 500);
+      if (!cleanNote) {
+        pushToast('Message required', 'Explain what extra information the applicant should provide.', 'warning');
+        return;
+      }
+      const now = new Date().toISOString();
+      if (!isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'vendorApplications', appId), {
+            status: 'more_info_required',
+            infoRequestNote: cleanNote,
+            reviewNote: cleanNote,
+            reviewedBy: firebaseUser.uid,
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', app.applicantUid), {
+            vendorStatus: 'more_info_required',
+            updatedAt: serverTimestamp(),
+          });
+          queueAdminAuditAndNotif(batch, {
+            appId,
+            applicantUid: app.applicantUid,
+            action: 'Requested more info on vendor application',
+            auditNote: cleanNote,
+            notifType: 'vendor_application_more_info',
+            notifTitle: 'Action needed: more info requested',
+            notifBody: `${app.businessName}: ${cleanNote}`,
+            eventKey: `more_info_${Date.now().toString(36)}`,
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('Failed to request more info:', err);
+          pushToast('Could not send request', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return;
+        }
+      }
+      setVendorApplications((prev) =>
+        prev.map((a) =>
+          a.id === appId
+            ? {
+                ...a,
+                status: 'more_info_required',
+                infoRequestNote: cleanNote,
+                reviewNote: cleanNote,
+                reviewedBy: firebaseUser.uid,
+                reviewedAt: now,
+                updatedAt: now,
+              }
+            : a
+        )
+      );
+      pushToast('More info requested', app.businessName, 'success');
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast, queueAdminAuditAndNotif, vendorApplications]
+  );
+
   const approveVendorApplication = useCallback(
     async (appId: string, note?: string) => {
       const app = vendorApplications.find((a) => a.id === appId);
-      if (!app || !isAdminFlag) return;
+      if (!app || !isAdminFlag || !firebaseUser) return;
       const now = new Date().toISOString();
-      const storeId = createSafeId('store');
+      const cleanNote = (note || '').trim().slice(0, 500);
+
+      // Reuse an existing store for this owner if one already exists in Firestore
+      let existingStoreId: string | null = null;
+      if (!isDemoMode) {
+        try {
+          const existingSnap = await getDocs(
+            query(collection(db, 'stores'), where('ownerUid', '==', app.applicantUid), limit(1))
+          );
+          if (!existingSnap.empty) {
+            existingStoreId = existingSnap.docs[0].id;
+          }
+        } catch {
+          existingStoreId = null;
+        }
+      }
+      const storeId = existingStoreId || createSafeId('store');
       const newStore: Store = {
         id: storeId,
         ownerUid: app.applicantUid,
@@ -1748,54 +2088,360 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
+      if (!isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'vendorApplications', appId), {
+            status: 'approved',
+            reviewNote: cleanNote,
+            rejectionReason: '',
+            infoRequestNote: '',
+            reviewedBy: firebaseUser.uid,
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (existingStoreId) {
+            batch.update(doc(db, 'stores', existingStoreId), {
+              name: app.businessName.slice(0, 100),
+              description: (app.description || '').slice(0, 600),
+              category: app.category.slice(0, 60),
+              location: app.location.slice(0, 120),
+              verified: true,
+              status: 'active',
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(doc(db, 'stores', storeId), {
+              id: storeId,
+              ownerUid: app.applicantUid,
+              name: app.businessName.slice(0, 100),
+              description: (app.description || '').slice(0, 600),
+              category: app.category.slice(0, 60),
+              location: app.location.slice(0, 120),
+              verified: true,
+              rating: 5,
+              reviewCount: 0,
+              status: 'active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          batch.update(doc(db, 'users', app.applicantUid), {
+            vendorStatus: 'approved',
+            storeId,
+            updatedAt: serverTimestamp(),
+          });
+          queueAdminAuditAndNotif(batch, {
+            appId,
+            applicantUid: app.applicantUid,
+            action: 'Approved vendor application',
+            auditNote: cleanNote || `${existingStoreId ? 'Activated' : 'Created'} store ${app.businessName}`,
+            notifType: 'vendor_application_approved',
+            notifTitle: 'Vendor application approved',
+            notifBody: `Congratulations! ${app.businessName} is verified and ready to publish products and services.`,
+            eventKey: 'approved',
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('Failed to approve vendor application:', err);
+          pushToast(
+            'Could not approve vendor',
+            err instanceof Error ? err.message : 'Please try again.',
+            'error'
+          );
+          return;
+        }
+      }
       setVendorApplications((prev) =>
-        prev.map((a) => (a.id === appId ? { ...a, status: 'approved', reviewNote: note, updatedAt: now } : a))
+        prev.map((a) =>
+          a.id === appId
+            ? {
+                ...a,
+                status: 'approved',
+                reviewNote: cleanNote,
+                rejectionReason: '',
+                infoRequestNote: '',
+                reviewedBy: firebaseUser.uid,
+                reviewedAt: now,
+                updatedAt: now,
+              }
+            : a
+        )
       );
-      setStores((prev) => [newStore, ...prev]);
-      setAuditLogs((prev) => [
-        {
-          id: createSafeId('log'),
-          adminUid: profile?.uid || 'admin',
-          action: 'Approved vendor application',
-          targetPath: `vendorApplications/${appId}`,
-          note: note || `Created store ${newStore.name}`,
-          createdAt: now,
-        },
-        ...prev,
-      ]);
+      setStores((prev) =>
+        prev.some((s) => s.id === storeId)
+          ? prev.map((s) => (s.id === storeId ? { ...s, status: 'active', verified: true, updatedAt: now } : s))
+          : [newStore, ...prev]
+      );
       pushToast('Vendor approved', `${app.businessName} is now active.`, 'success');
     },
-    [isAdminFlag, profile, pushToast, vendorApplications]
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast, queueAdminAuditAndNotif, vendorApplications]
   );
 
   const rejectVendorApplication = useCallback(
-    async (appId: string, note?: string) => {
+    async (appId: string, reason?: string) => {
       const app = vendorApplications.find((a) => a.id === appId);
-      if (!app || !isAdminFlag) return;
+      if (!app || !isAdminFlag || !firebaseUser) return;
       const now = new Date().toISOString();
+      const cleanReason = (reason || 'Insufficient business details provided.').trim().slice(0, 500);
+      if (!isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'vendorApplications', appId), {
+            status: 'rejected',
+            rejectionReason: cleanReason,
+            reviewNote: cleanReason,
+            reviewedBy: firebaseUser.uid,
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', app.applicantUid), {
+            vendorStatus: 'rejected',
+            updatedAt: serverTimestamp(),
+          });
+          queueAdminAuditAndNotif(batch, {
+            appId,
+            applicantUid: app.applicantUid,
+            action: 'Rejected vendor application',
+            auditNote: cleanReason,
+            notifType: 'vendor_application_rejected',
+            notifTitle: 'Vendor application not approved',
+            notifBody: `${app.businessName} was declined: ${cleanReason}`,
+            eventKey: `rejected_${Date.now().toString(36)}`,
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('Failed to reject vendor application:', err);
+          pushToast(
+            'Could not reject application',
+            err instanceof Error ? err.message : 'Please try again.',
+            'error'
+          );
+          return;
+        }
+      }
       setVendorApplications((prev) =>
-        prev.map((a) => (a.id === appId ? { ...a, status: 'rejected', reviewNote: note, updatedAt: now } : a))
+        prev.map((a) =>
+          a.id === appId
+            ? {
+                ...a,
+                status: 'rejected',
+                rejectionReason: cleanReason,
+                reviewNote: cleanReason,
+                reviewedBy: firebaseUser.uid,
+                reviewedAt: now,
+                updatedAt: now,
+              }
+            : a
+        )
       );
-      setAuditLogs((prev) => [
-        {
-          id: createSafeId('log'),
-          adminUid: profile?.uid || 'admin',
-          action: 'Rejected vendor application',
-          targetPath: `vendorApplications/${appId}`,
-          note: note || 'Insufficient KYC information',
-          createdAt: now,
-        },
-        ...prev,
-      ]);
       pushToast('Application rejected', app.businessName, 'info');
     },
-    [isAdminFlag, profile, pushToast, vendorApplications]
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast, queueAdminAuditAndNotif, vendorApplications]
+  );
+
+  const suspendVendor = useCallback(
+    async (appId: string, reason: string) => {
+      const app = vendorApplications.find((a) => a.id === appId);
+      if (!app || !isAdminFlag || !firebaseUser) return;
+      const cleanReason = reason.trim().slice(0, 500);
+      if (!cleanReason) {
+        pushToast('Reason required', 'Please enter a reason for suspending this vendor.', 'warning');
+        return;
+      }
+      const now = new Date().toISOString();
+      if (!isDemoMode) {
+        try {
+          const storeSnap = await getDocs(
+            query(collection(db, 'stores'), where('ownerUid', '==', app.applicantUid), limit(5))
+          );
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'vendorApplications', appId), {
+            status: 'suspended',
+            rejectionReason: cleanReason,
+            reviewNote: cleanReason,
+            reviewedBy: firebaseUser.uid,
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', app.applicantUid), {
+            vendorStatus: 'suspended',
+            updatedAt: serverTimestamp(),
+          });
+          storeSnap.docs.forEach((sDoc) => {
+            batch.update(sDoc.ref, {
+              status: 'suspended',
+              updatedAt: serverTimestamp(),
+            });
+          });
+          queueAdminAuditAndNotif(batch, {
+            appId,
+            applicantUid: app.applicantUid,
+            action: 'Suspended vendor account',
+            auditNote: cleanReason,
+            notifType: 'vendor_account_suspended',
+            notifTitle: 'Vendor account suspended',
+            notifBody: `${app.businessName} is suspended: ${cleanReason}. Existing orders remain intact.`,
+            eventKey: `suspended_${Date.now().toString(36)}`,
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('Failed to suspend vendor:', err);
+          pushToast('Could not suspend vendor', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return;
+        }
+      }
+      setVendorApplications((prev) =>
+        prev.map((a) =>
+          a.id === appId
+            ? {
+                ...a,
+                status: 'suspended',
+                rejectionReason: cleanReason,
+                reviewNote: cleanReason,
+                reviewedBy: firebaseUser.uid,
+                reviewedAt: now,
+                updatedAt: now,
+              }
+            : a
+        )
+      );
+      setStores((prev) =>
+        prev.map((s) => (s.ownerUid === app.applicantUid ? { ...s, status: 'suspended', updatedAt: now } : s))
+      );
+      pushToast('Vendor suspended', `${app.businessName} restricted. Existing orders remain intact.`, 'warning');
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast, queueAdminAuditAndNotif, vendorApplications]
+  );
+
+  const restoreVendor = useCallback(
+    async (appId: string, note?: string) => {
+      const app = vendorApplications.find((a) => a.id === appId);
+      if (!app || !isAdminFlag || !firebaseUser) return;
+      const now = new Date().toISOString();
+      const cleanNote = (note || 'Account restored by administrator.').trim().slice(0, 500);
+      if (!isDemoMode) {
+        try {
+          const storeSnap = await getDocs(
+            query(collection(db, 'stores'), where('ownerUid', '==', app.applicantUid), limit(5))
+          );
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'vendorApplications', appId), {
+            status: 'approved',
+            reviewNote: cleanNote,
+            rejectionReason: '',
+            reviewedBy: firebaseUser.uid,
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', app.applicantUid), {
+            vendorStatus: 'approved',
+            updatedAt: serverTimestamp(),
+          });
+          storeSnap.docs.forEach((sDoc) => {
+            batch.update(sDoc.ref, {
+              status: 'active',
+              verified: true,
+              updatedAt: serverTimestamp(),
+            });
+          });
+          queueAdminAuditAndNotif(batch, {
+            appId,
+            applicantUid: app.applicantUid,
+            action: 'Restored suspended vendor',
+            auditNote: cleanNote,
+            notifType: 'vendor_account_restored',
+            notifTitle: 'Vendor account restored',
+            notifBody: `${app.businessName} has been restored on YardPlug.`,
+            eventKey: `restored_${Date.now().toString(36)}`,
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('Failed to restore vendor:', err);
+          pushToast('Could not restore vendor', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return;
+        }
+      }
+      setVendorApplications((prev) =>
+        prev.map((a) =>
+          a.id === appId
+            ? {
+                ...a,
+                status: 'approved',
+                reviewNote: cleanNote,
+                rejectionReason: '',
+                reviewedBy: firebaseUser.uid,
+                reviewedAt: now,
+                updatedAt: now,
+              }
+            : a
+        )
+      );
+      setStores((prev) =>
+        prev.map((s) => (s.ownerUid === app.applicantUid ? { ...s, status: 'active', verified: true, updatedAt: now } : s))
+      );
+      pushToast('Vendor restored', `${app.businessName} is active again.`, 'success');
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast, queueAdminAuditAndNotif, vendorApplications]
+  );
+
+  const addVendorInternalNote = useCallback(
+    async (appId: string, text: string) => {
+      if (!isAdminFlag || !firebaseUser) return;
+      const clean = text.trim().slice(0, 1000);
+      if (!clean) return;
+      const noteId = createSafeId('note');
+      const logId = createSafeId('log');
+      if (!isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'vendorApplications', appId, 'adminNotes', noteId), {
+            id: noteId,
+            authorUid: firebaseUser.uid,
+            authorEmail: (firebaseUser.email || '').slice(0, 160),
+            text: clean,
+            createdAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'adminAuditLogs', logId), {
+            id: logId,
+            adminUid: firebaseUser.uid,
+            action: 'Added private review note',
+            targetPath: `vendorApplications/${appId}`,
+            note: 'Internal note recorded (private)',
+            createdAt: serverTimestamp(),
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('Failed to add internal note:', err);
+          pushToast('Could not save note', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return;
+        }
+      }
+      pushToast('Private note saved', 'Visible only to authorized admins.', 'success');
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast]
   );
 
   const moderateListing = useCallback(
     async (type: 'product' | 'service', id: string, status: 'active' | 'paused' | 'removed') => {
       if (!isAdminFlag) return;
       const now = new Date().toISOString();
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, type === 'product' ? 'products' : 'services', id), {
+            status,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Failed to moderate listing:', err);
+          pushToast(
+            'Could not update listing',
+            err instanceof Error ? err.message : 'Please try again.',
+            'error'
+          );
+          return;
+        }
+      }
       if (type === 'product') {
         setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, status, updatedAt: now } : p)));
       } else {
@@ -1813,7 +2459,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       ]);
       pushToast('Listing moderated', `Updated status to ${status}.`, 'info');
     },
-    [isAdminFlag, profile, pushToast]
+    [firebaseUser, isAdminFlag, isDemoMode, profile, pushToast]
   );
 
   const submitReport = useCallback(
@@ -2527,8 +3173,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     updateStoreSettings,
     reports,
     auditLogs,
+    startReviewVendorApplication,
+    requestMoreInfoVendorApplication,
     approveVendorApplication,
     rejectVendorApplication,
+    suspendVendor,
+    restoreVendor,
+    addVendorInternalNote,
     moderateListing,
     submitReport,
     resolveReport,

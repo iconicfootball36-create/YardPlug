@@ -120,6 +120,7 @@ export default defineConfig(() => {
         'firebase/auth',
         'firebase/firestore',
         'firebase/messaging',
+        'firebase/storage',
       ],
     },
     resolve: {

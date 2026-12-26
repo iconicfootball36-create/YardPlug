@@ -915,3 +915,113 @@ export const processScheduledNotificationJobs = onSchedule('every 10 minutes', a
     }
   }
 });
+
+// ---- 9. Vendor Verification Status Notifications ----
+export const onVendorApplicationWritten = onDocumentWritten(
+  'vendorApplications/{applicationId}',
+  async (event) => {
+    const before = event.data?.before.data();
+    const after = event.data?.after.data();
+    if (!after) return;
+
+    const appId = event.params.applicationId;
+    const applicantUid = String(after.applicantUid || after.userId || '');
+    const businessName = String(after.businessName || 'Your store');
+    const prevStatus = before?.status ? String(before.status) : null;
+    const nextStatus = String(after.status || '');
+
+    if (!applicantUid || nextStatus === 'draft') return;
+    if (prevStatus === nextStatus) return;
+
+    const isRestored = prevStatus === 'suspended' && nextStatus === 'approved';
+    const isResubmitted =
+      (prevStatus === 'more_info_required' || prevStatus === 'rejected') && nextStatus === 'pending';
+
+    const eventKey = isRestored
+      ? 'restored'
+      : isResubmitted
+        ? `resubmitted_${Date.now()}`
+        : nextStatus;
+
+    let copy: { type: string; title: string; body: string; sendEmail: boolean } | null = null;
+
+    if (nextStatus === 'pending') {
+      copy = {
+        type: isResubmitted ? 'vendor_application_resubmitted' : 'vendor_application_submitted',
+        title: isResubmitted
+          ? 'Updated application submitted'
+          : 'Vendor application received',
+        body: isResubmitted
+          ? `We received your updated details for ${businessName}. Our team will review it shortly.`
+          : `Your application for ${businessName} is pending review. We will notify you once checked.`,
+        sendEmail: true,
+      };
+    } else if (nextStatus === 'under_review') {
+      copy = {
+        type: 'vendor_application_under_review',
+        title: 'Application under review',
+        body: `An admin is currently reviewing your vendor application for ${businessName}.`,
+        sendEmail: false,
+      };
+    } else if (nextStatus === 'more_info_required') {
+      const note = String(after.infoRequestNote || after.reviewNote || '').trim();
+      copy = {
+        type: 'vendor_application_more_info',
+        title: 'Action needed: more info requested',
+        body: note
+          ? `${businessName} needs a quick update: ${note}`
+          : `Please update your application for ${businessName} with additional details and resubmit.`,
+        sendEmail: true,
+      };
+    } else if (isRestored) {
+      copy = {
+        type: 'vendor_account_restored',
+        title: 'Vendor account restored',
+        body: `${businessName} has been restored on YardPlug. You can publish listings and accept orders again.`,
+        sendEmail: true,
+      };
+    } else if (nextStatus === 'approved') {
+      copy = {
+        type: 'vendor_application_approved',
+        title: 'Vendor application approved',
+        body: `Congratulations! ${businessName} is verified and ready to publish products and services.`,
+        sendEmail: true,
+      };
+    } else if (nextStatus === 'rejected') {
+      const reason = String(after.rejectionReason || after.reviewNote || '').trim();
+      copy = {
+        type: 'vendor_application_rejected',
+        title: 'Vendor application not approved',
+        body: reason
+          ? `${businessName} was declined: ${reason}. You may update and resubmit where applicable.`
+          : `${businessName} was not approved at this time. Review guidelines and resubmit when ready.`,
+        sendEmail: true,
+      };
+    } else if (nextStatus === 'suspended') {
+      const reason = String(after.rejectionReason || after.reviewNote || '').trim();
+      copy = {
+        type: 'vendor_account_suspended',
+        title: 'Vendor account suspended',
+        body: reason
+          ? `${businessName} has been temporarily suspended: ${reason}. Existing orders remain intact.`
+          : `${businessName} has been temporarily suspended. Existing orders remain intact.`,
+        sendEmail: true,
+      };
+    }
+
+    if (!copy) return;
+
+    await createIdempotentNotification({
+      userId: applicantUid,
+      type: copy.type,
+      category: 'updates',
+      title: copy.title,
+      body: copy.body,
+      actionUrl: '/sell',
+      sourceEventId: `vendor_app_${appId}_${eventKey}`,
+      bypassQuietHours: true,
+      sendEmail: copy.sendEmail,
+    });
+  }
+);
+

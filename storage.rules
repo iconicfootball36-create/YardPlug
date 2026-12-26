@@ -1,0 +1,41 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default deny — nothing in Storage is publicly readable or writable
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'iconicfootball36@gmail.com' ||
+        firestore.exists(/databases/ai-studio-59e21106-d042-4981-a7d4-a25c2d9cae24/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isAllowedEvidenceFile() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('^(image/(jpeg|png|webp)|application/pdf)$');
+    }
+
+    // Protected vendor application portfolio & business evidence uploads.
+    // Path format: vendor-evidence/{userId}/{applicationId}/{fileName}
+    match /vendor-evidence/{userId}/{applicationId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create, update: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isAllowedEvidenceFile();
+      allow delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+    }
+  }
+}

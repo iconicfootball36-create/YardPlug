@@ -1,35 +1,70 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Megaphone, ShieldCheck } from 'lucide-react';
+import {
+  AlertCircle,
+  Ban,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  FileText,
+  History,
+  Image as ImageIcon,
+  Lock,
+  Megaphone,
+  RotateCcw,
+  Search,
+  SearchCheck,
+  ShieldCheck,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { useMarketplace } from '../../app/MarketplaceContext';
-import { CampaignAudience } from '../../types/marketplace';
+import { VerificationBadge } from '../../components/VerificationBadge';
+import { db } from '../../lib/firebase';
+import { formatFileSize, getProtectedEvidenceUrl } from '../../services/vendorEvidence';
+import {
+  Booking,
+  CampaignAudience,
+  Order,
+  Product,
+  Report,
+  Service,
+  Store,
+  VendorApplication,
+  VendorApplicationStatus,
+  VendorInternalNote,
+} from '../../types/marketplace';
 import { NIGERIA_LOCATIONS, formatDateUTC, formatNaira } from '../../utils/format';
 
 type AdminTab = 'analytics' | 'vendors' | 'promotions' | 'campaigns' | 'listings' | 'reports' | 'logs';
+type DateFilter = 'all' | 'today' | '7d' | '30d';
 
 export const AdminPage: React.FC = () => {
   const {
+    firebaseUser,
+    isDemoMode,
     isAdmin,
-    stores,
-    products,
-    services,
-    orders,
-    bookings,
     vendorApplications,
-    reports,
     auditLogs,
     promotions,
     campaigns,
     deliveryLogs,
     notificationJobs,
+    startReviewVendorApplication,
+    requestMoreInfoVendorApplication,
     approveVendorApplication,
     rejectVendorApplication,
+    suspendVendor,
+    restoreVendor,
+    addVendorInternalNote,
     moderateListing,
     resolveReport,
     updatePromotionStatus,
     createNotificationCampaign,
     cancelNotificationCampaign,
     previewNotificationCampaign,
+    pushToast,
   } = useMarketplace();
   const navigate = useNavigate();
   const [tab, setTab] = useState<AdminTab>('analytics');
@@ -40,6 +75,261 @@ export const AdminPage: React.FC = () => {
   const [campActionUrl, setCampActionUrl] = useState('/explore');
   const [campScheduledAt, setCampScheduledAt] = useState('');
   const [rejectNote, setRejectNote] = useState('');
+
+  // Vendor applications filters & inspection modal
+  const [appSearch, setAppSearch] = useState('');
+  const [appStatusFilter, setAppStatusFilter] = useState<'all' | VendorApplicationStatus>('all');
+  const [appCategoryFilter, setAppCategoryFilter] = useState<string>('all');
+  const [appDateFilter, setAppDateFilter] = useState<DateFilter>('all');
+  const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
+  const [decisionNote, setDecisionNote] = useState('');
+  const [internalNoteText, setInternalNoteText] = useState('');
+  const [internalNotes, setInternalNotes] = useState<VendorInternalNote[]>([]);
+  const [loadingNotes, setLoadingNotes] = useState(false);
+  const [evidenceUrls, setEvidenceUrls] = useState<Record<string, string>>({});
+  const [loadingEvidencePath, setLoadingEvidencePath] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  // Live Firestore-only records (never mixed with starter/seed catalog items)
+  const [realStores, setRealStores] = useState<Store[]>([]);
+  const [realProducts, setRealProducts] = useState<Product[]>([]);
+  const [realServices, setRealServices] = useState<Service[]>([]);
+  const [realOrders, setRealOrders] = useState<Order[]>([]);
+  const [realBookings, setRealBookings] = useState<Booking[]>([]);
+  const [realReports, setRealReports] = useState<Report[]>([]);
+  const [statsLoaded, setStatsLoaded] = useState(false);
+
+  useEffect(() => {
+    if (!isAdmin || !firebaseUser || isDemoMode) {
+      setRealStores([]);
+      setRealProducts([]);
+      setRealServices([]);
+      setRealOrders([]);
+      setRealBookings([]);
+      setRealReports([]);
+      setStatsLoaded(false);
+      return;
+    }
+
+    let resolved = 0;
+    const markLoaded = () => {
+      resolved += 1;
+      if (resolved >= 6) setStatsLoaded(true);
+    };
+
+    const unsubs = [
+      onSnapshot(
+        query(collection(db, 'stores'), limit(200)),
+        (snap) => {
+          setRealStores(snap.docs.map((d) => ({ ...(d.data() as Store), id: d.id })));
+          markLoaded();
+        },
+        (err) => {
+          console.warn('Admin stores listener error:', err);
+          markLoaded();
+        }
+      ),
+      onSnapshot(
+        query(collection(db, 'products'), limit(200)),
+        (snap) => {
+          setRealProducts(snap.docs.map((d) => ({ ...(d.data() as Product), id: d.id })));
+          markLoaded();
+        },
+        (err) => {
+          console.warn('Admin products listener error:', err);
+          markLoaded();
+        }
+      ),
+      onSnapshot(
+        query(collection(db, 'services'), limit(200)),
+        (snap) => {
+          setRealServices(snap.docs.map((d) => ({ ...(d.data() as Service), id: d.id })));
+          markLoaded();
+        },
+        (err) => {
+          console.warn('Admin services listener error:', err);
+          markLoaded();
+        }
+      ),
+      onSnapshot(
+        query(collection(db, 'orders'), limit(200)),
+        (snap) => {
+          setRealOrders(snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id })));
+          markLoaded();
+        },
+        (err) => {
+          console.warn('Admin orders listener error:', err);
+          markLoaded();
+        }
+      ),
+      onSnapshot(
+        query(collection(db, 'bookings'), limit(200)),
+        (snap) => {
+          setRealBookings(snap.docs.map((d) => ({ ...(d.data() as Booking), id: d.id })));
+          markLoaded();
+        },
+        (err) => {
+          console.warn('Admin bookings listener error:', err);
+          markLoaded();
+        }
+      ),
+      onSnapshot(
+        query(collection(db, 'reports'), limit(100)),
+        (snap) => {
+          setRealReports(snap.docs.map((d) => ({ ...(d.data() as Report), id: d.id })));
+          markLoaded();
+        },
+        (err) => {
+          console.warn('Admin reports listener error:', err);
+          markLoaded();
+        }
+      ),
+    ];
+
+    return () => {
+      unsubs.forEach((unsub) => unsub());
+    };
+  }, [firebaseUser, isAdmin, isDemoMode]);
+
+  // Live listener for strictly private internal admin notes on the currently inspected application
+  useEffect(() => {
+    if (!isAdmin || !selectedAppId || !firebaseUser || isDemoMode) {
+      setInternalNotes([]);
+      setLoadingNotes(false);
+      return;
+    }
+    setLoadingNotes(true);
+    const notesRef = collection(db, 'vendorApplications', selectedAppId, 'adminNotes');
+    const unsub = onSnapshot(
+      query(notesRef, orderBy('createdAt', 'desc'), limit(50)),
+      (snap) => {
+        setInternalNotes(
+          snap.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            const rawTs = data.createdAt as { toDate?: () => Date } | string | undefined;
+            const createdAt =
+              rawTs && typeof rawTs === 'object' && typeof rawTs.toDate === 'function'
+                ? rawTs.toDate().toISOString()
+                : typeof rawTs === 'string'
+                  ? rawTs
+                  : new Date().toISOString();
+            return {
+              id: d.id,
+              authorUid: String(data.authorUid || ''),
+              authorEmail: data.authorEmail ? String(data.authorEmail) : undefined,
+              text: String(data.text || ''),
+              createdAt,
+            };
+          })
+        );
+        setLoadingNotes(false);
+      },
+      (err) => {
+        console.warn('Admin internal notes listener error:', err);
+        setLoadingNotes(false);
+      }
+    );
+    return () => unsub();
+  }, [firebaseUser, isAdmin, isDemoMode, selectedAppId]);
+
+  const selectedApp: VendorApplication | null = useMemo(
+    () => vendorApplications.find((a) => a.id === selectedAppId) ?? null,
+    [selectedAppId, vendorApplications]
+  );
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>();
+    vendorApplications.forEach((a) => {
+      if (a.category) set.add(a.category);
+    });
+    return Array.from(set).sort();
+  }, [vendorApplications]);
+
+  const filteredApplications = useMemo(() => {
+    const q = appSearch.trim().toLowerCase();
+    const nowMs = Date.now();
+    return vendorApplications.filter((app) => {
+      if (appStatusFilter !== 'all' && app.status !== appStatusFilter) return false;
+      if (appCategoryFilter !== 'all' && app.category !== appCategoryFilter) return false;
+      if (appDateFilter !== 'all') {
+        const ts = Date.parse(app.submittedAt || app.createdAt);
+        if (!Number.isNaN(ts)) {
+          const ageMs = nowMs - ts;
+          if (appDateFilter === 'today' && ageMs > 24 * 60 * 60 * 1000) return false;
+          if (appDateFilter === '7d' && ageMs > 7 * 24 * 60 * 60 * 1000) return false;
+          if (appDateFilter === '30d' && ageMs > 30 * 24 * 60 * 60 * 1000) return false;
+        }
+      }
+      if (q) {
+        const haystack = [
+          app.businessName,
+          app.fullName,
+          app.contactEmail,
+          app.contactPhone,
+          app.location,
+          app.category,
+          app.cacNumber,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [appCategoryFilter, appDateFilter, appSearch, appStatusFilter, vendorApplications]);
+
+  const appCounts = useMemo(() => {
+    const counts = {
+      pending: 0,
+      under_review: 0,
+      more_info_required: 0,
+      approved: 0,
+      rejected: 0,
+      suspended: 0,
+    };
+    vendorApplications.forEach((a) => {
+      if (a.status in counts) {
+        counts[a.status as keyof typeof counts] += 1;
+      }
+    });
+    return counts;
+  }, [vendorApplications]);
+
+  const selectedAppAuditHistory = useMemo(() => {
+    if (!selectedApp) return [];
+    const target = `vendorApplications/${selectedApp.id}`;
+    return auditLogs.filter((l) => l.targetPath === target);
+  }, [auditLogs, selectedApp]);
+
+  const handleOpenEvidence = async (path: string) => {
+    if (evidenceUrls[path]) return;
+    setLoadingEvidencePath(path);
+    try {
+      const url = await getProtectedEvidenceUrl(path);
+      setEvidenceUrls((prev) => ({ ...prev, [path]: url }));
+    } catch (err) {
+      pushToast(
+        'Could not load file',
+        err instanceof Error
+          ? err.message
+          : 'Confirm Firebase Storage rules are deployed and you have admin access.',
+        'error'
+      );
+    } finally {
+      setLoadingEvidencePath(null);
+    }
+  };
+
+  const runDecision = async (key: string, fn: () => Promise<void>) => {
+    setBusyAction(key);
+    try {
+      await fn();
+      setDecisionNote('');
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   if (!isAdmin) {
     return (
@@ -64,10 +354,10 @@ export const AdminPage: React.FC = () => {
     );
   }
 
-  const pendingApps = vendorApplications.filter((a) => a.status === 'pending');
+  const actionableCount = appCounts.pending + appCounts.under_review;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6 pb-12">
       <div>
         <p className="text-xs font-semibold text-[#2457D6]">Role-Based Admin Console</p>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35]">YardPlug Oversight</h1>
@@ -77,11 +367,11 @@ export const AdminPage: React.FC = () => {
         {(
           [
             ['analytics', 'Analytics'],
-            ['vendors', `Applications (${pendingApps.length})`],
+            ['vendors', `Applications (${actionableCount})`],
             ['promotions', `Promotions (${promotions.filter((p) => p.status === 'pending').length})`],
             ['campaigns', 'Campaigns'],
             ['listings', 'Listings'],
-            ['reports', `Reports (${reports.length})`],
+            ['reports', `Reports (${realReports.length})`],
             ['logs', 'Audit logs'],
           ] as const
         ).map(([key, label]) => (
@@ -104,70 +394,172 @@ export const AdminPage: React.FC = () => {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-white border border-slate-200 rounded-2xl p-5">
             <p className="text-xs text-slate-500">Approved stores</p>
-            <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">{stores.length}</p>
+            <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">
+              {statsLoaded ? realStores.filter((s) => s.status === 'active').length : '—'}
+            </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-5">
             <p className="text-xs text-slate-500">Pending vendor apps</p>
-            <p className="mt-2 text-2xl font-extrabold text-[#2457D6] tabular-nums">{pendingApps.length}</p>
+            <p className="mt-2 text-2xl font-extrabold text-[#2457D6] tabular-nums">
+              {appCounts.pending}
+            </p>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-5">
+            <p className="text-xs text-slate-500">Under review</p>
+            <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">
+              {appCounts.under_review}
+            </p>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-5">
+            <p className="text-xs text-slate-500">Suspended vendors</p>
+            <p className="mt-2 text-2xl font-extrabold text-rose-700 tabular-nums">
+              {appCounts.suspended}
+            </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-5">
             <p className="text-xs text-slate-500">Active products</p>
             <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">
-              {products.filter((p) => p.status === 'active').length}
+              {statsLoaded ? realProducts.filter((p) => p.status === 'active').length : '—'}
             </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-5">
             <p className="text-xs text-slate-500">Active services</p>
             <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">
-              {services.filter((s) => s.status === 'active').length}
+              {statsLoaded ? realServices.filter((s) => s.status === 'active').length : '—'}
             </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-5">
             <p className="text-xs text-slate-500">Total orders</p>
-            <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">{orders.length}</p>
+            <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">
+              {statsLoaded ? realOrders.length : '—'}
+            </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-5">
             <p className="text-xs text-slate-500">Total bookings</p>
-            <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">{bookings.length}</p>
+            <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">
+              {statsLoaded ? realBookings.length : '—'}
+            </p>
           </div>
         </div>
       )}
 
       {tab === 'vendors' && (
-        <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
-          {vendorApplications.length === 0 ? (
-            <p className="p-6 text-sm text-slate-500">No vendor applications in queue.</p>
-          ) : (
-            vendorApplications.map((app) => (
-              <div key={app.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <p className="text-sm font-bold text-[#172C35]">{app.businessName}</p>
-                  <p className="text-xs text-slate-600 mt-0.5">{app.description}</p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {app.category} · {app.location} · {app.contactPhone} · Status: {app.status}
-                  </p>
-                </div>
-                {app.status === 'pending' && (
-                  <div className="flex gap-2 shrink-0">
+        <div className="space-y-4">
+          {/* Status summary chips */}
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ['all', `All (${vendorApplications.length})`],
+                ['pending', `Pending (${appCounts.pending})`],
+                ['under_review', `Under Review (${appCounts.under_review})`],
+                ['more_info_required', `More Info (${appCounts.more_info_required})`],
+                ['approved', `Approved (${appCounts.approved})`],
+                ['rejected', `Rejected (${appCounts.rejected})`],
+                ['suspended', `Suspended (${appCounts.suspended})`],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setAppStatusFilter(value)}
+                className={`min-h-[34px] px-3 rounded-full border text-xs font-semibold transition-colors ${
+                  appStatusFilter === value
+                    ? 'bg-[#2457D6] text-white border-[#2457D6]'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {/* Search & Filters */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-6 relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={appSearch}
+                onChange={(e) => setAppSearch(e.target.value)}
+                placeholder="Search store, applicant, email, phone, location, CAC..."
+                className="w-full min-h-[42px] pl-10 pr-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <select
+                value={appCategoryFilter}
+                onChange={(e) => setAppCategoryFilter(e.target.value)}
+                aria-label="Filter by category"
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                <option value="all">All categories</option>
+                {availableCategories.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-3">
+              <select
+                value={appDateFilter}
+                onChange={(e) => setAppDateFilter(e.target.value as DateFilter)}
+                aria-label="Filter by date"
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                <option value="all">All dates</option>
+                <option value="today">Last 24 hours</option>
+                <option value="7d">Last 7 days</option>
+                <option value="30d">Last 30 days</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Application Rows */}
+          <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
+            {filteredApplications.length === 0 ? (
+              <p className="p-6 text-sm text-slate-500">
+                No vendor applications match your filters.
+              </p>
+            ) : (
+              filteredApplications.map((app) => (
+                <div
+                  key={app.id}
+                  className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/60 transition-colors"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-bold text-[#172C35]">{app.businessName || 'Untitled draft'}</p>
+                      <VerificationBadge status={app.status} />
+                      {app.vendorType && (
+                        <span className="text-[11px] font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+                          {app.vendorType === 'registered_business' ? 'Registered Business' : 'Individual'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600 line-clamp-2">{app.description || 'No description yet.'}</p>
+                    <p className="text-xs text-slate-500">
+                      {app.fullName ? `${app.fullName} · ` : ''}
+                      {app.category || 'Uncategorized'} · {app.location || '—'} ·{' '}
+                      {app.contactPhone} (unverified) · {formatDateUTC(app.submittedAt || app.createdAt)}
+                      {app.evidenceFiles?.length ? ` · ${app.evidenceFiles.length} file(s)` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => approveVendorApplication(app.id)}
-                      className="min-h-[38px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-semibold"
+                      onClick={() => {
+                        setSelectedAppId(app.id);
+                        setDecisionNote('');
+                        setInternalNoteText('');
+                      }}
+                      className="min-h-[38px] px-4 rounded-xl bg-[#172C35] text-white text-xs font-semibold hover:bg-[#102027] inline-flex items-center gap-1.5"
                     >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => rejectVendorApplication(app.id)}
-                      className="min-h-[38px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-red-700"
-                    >
-                      Reject
+                      <Eye className="w-3.5 h-3.5" />
+                      Inspect
                     </button>
                   </div>
-                )}
-              </div>
-            ))
-          )}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
 
@@ -436,41 +828,73 @@ export const AdminPage: React.FC = () => {
 
       {tab === 'listings' && (
         <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
-          {products.map((p) => (
-            <div key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-[#172C35] truncate">{p.title}</p>
-                <p className="text-xs text-slate-500 tabular-nums">
-                  Product · {p.vendorName} · {formatNaira(p.priceKobo)} · {p.status}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => moderateListing('product', p.id, p.status === 'active' ? 'paused' : 'active')}
-                  className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold"
-                >
-                  {p.status === 'active' ? 'Pause' : 'Restore'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => moderateListing('product', p.id, 'removed')}
-                  className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-red-700"
-                >
-                  Remove
-                </button>
-              </div>
-            </div>
-          ))}
+          {realProducts.length === 0 && realServices.length === 0 ? (
+            <p className="p-6 text-sm text-slate-500">No published products or services yet.</p>
+          ) : (
+            <>
+              {realProducts.map((p) => (
+                <div key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#172C35] truncate">{p.title}</p>
+                    <p className="text-xs text-slate-500 tabular-nums">
+                      Product · {p.vendorName} · {formatNaira(p.priceKobo)} · {p.status}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void moderateListing('product', p.id, p.status === 'active' ? 'paused' : 'active')}
+                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold"
+                    >
+                      {p.status === 'active' ? 'Pause' : 'Restore'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void moderateListing('product', p.id, 'removed')}
+                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-red-700"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {realServices.map((s) => (
+                <div key={s.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#172C35] truncate">{s.title}</p>
+                    <p className="text-xs text-slate-500 tabular-nums">
+                      Service · {s.providerName} · From {formatNaira(s.startingPriceKobo)} · {s.status}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void moderateListing('service', s.id, s.status === 'active' ? 'paused' : 'active')}
+                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold"
+                    >
+                      {s.status === 'active' ? 'Pause' : 'Restore'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void moderateListing('service', s.id, 'removed')}
+                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-red-700"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
         </div>
       )}
 
       {tab === 'reports' && (
         <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
-          {reports.length === 0 ? (
+          {realReports.length === 0 ? (
             <p className="p-6 text-sm text-slate-500">No open reports.</p>
           ) : (
-            reports.map((rep) => (
+            realReports.map((rep) => (
               <div key={rep.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-bold text-[#172C35]">
@@ -482,7 +906,7 @@ export const AdminPage: React.FC = () => {
                 {rep.status !== 'resolved' && (
                   <button
                     type="button"
-                    onClick={() => resolveReport(rep.id, 'resolved')}
+                    onClick={() => void resolveReport(rep.id, 'resolved')}
                     className="min-h-[36px] px-4 rounded-xl bg-[#172C35] text-white text-xs font-semibold"
                   >
                     Resolve
@@ -497,17 +921,369 @@ export const AdminPage: React.FC = () => {
       {tab === 'logs' && (
         <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
           {auditLogs.length === 0 ? (
-            <p className="p-6 text-sm text-slate-500">No admin actions recorded yet in this session.</p>
+            <p className="p-6 text-sm text-slate-500">No admin actions recorded yet.</p>
           ) : (
             auditLogs.map((log) => (
               <div key={log.id} className="p-4">
                 <p className="text-sm font-semibold text-[#172C35]">{log.action}</p>
+                {log.note && <p className="text-xs text-slate-600 mt-0.5">{log.note}</p>}
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {log.targetPath} · {formatDateUTC(log.createdAt)}
+                  {log.targetPath} · Admin {log.adminUid.slice(0, 8)}… · {formatDateUTC(log.createdAt)}
                 </p>
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* Vendor Application Inspection Drawer / Modal */}
+      {selectedApp && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex justify-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Inspect ${selectedApp.businessName}`}
+        >
+          <div className="w-full max-w-2xl bg-white h-full overflow-y-auto shadow-2xl flex flex-col">
+            <div className="sticky top-0 z-10 bg-white border-b border-slate-200 px-5 py-4 flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-extrabold text-[#172C35] truncate">
+                    {selectedApp.businessName || 'Untitled Application'}
+                  </h2>
+                  <VerificationBadge status={selectedApp.status} />
+                </div>
+                <p className="text-xs text-slate-500">
+                  ID: {selectedApp.id} · Submitted {formatDateUTC(selectedApp.submittedAt || selectedApp.createdAt)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAppId(null)}
+                aria-label="Close inspection panel"
+                className="w-9 h-9 rounded-xl border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-50 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-6 flex-1">
+              {/* Submitted details */}
+              <section className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Submitted information
+                </h3>
+                <div className="rounded-2xl border border-slate-200 divide-y divide-slate-100 text-xs">
+                  <div className="p-3 flex justify-between gap-4">
+                    <span className="text-slate-500">Applicant name</span>
+                    <span className="font-semibold text-[#172C35] text-right">{selectedApp.fullName || 'Not provided'}</span>
+                  </div>
+                  <div className="p-3 flex justify-between gap-4">
+                    <span className="text-slate-500">Email</span>
+                    <span className="font-semibold text-[#172C35] text-right break-all">{selectedApp.contactEmail}</span>
+                  </div>
+                  <div className="p-3 flex justify-between gap-4">
+                    <span className="text-slate-500">Phone (unverified)</span>
+                    <span className="font-semibold text-[#172C35] text-right">{selectedApp.contactPhone}</span>
+                  </div>
+                  <div className="p-3 flex justify-between gap-4">
+                    <span className="text-slate-500">Vendor type</span>
+                    <span className="font-semibold text-[#172C35] text-right">
+                      {selectedApp.vendorType === 'registered_business' ? 'Registered Business' : 'Individual / Student'}
+                    </span>
+                  </div>
+                  <div className="p-3 flex justify-between gap-4">
+                    <span className="text-slate-500">Category &amp; location</span>
+                    <span className="font-semibold text-[#172C35] text-right">
+                      {selectedApp.category} · {selectedApp.location}
+                    </span>
+                  </div>
+                  {selectedApp.address && (
+                    <div className="p-3 flex justify-between gap-4">
+                      <span className="text-slate-500">Address / coverage</span>
+                      <span className="font-semibold text-[#172C35] text-right">{selectedApp.address}</span>
+                    </div>
+                  )}
+                  {selectedApp.cacNumber && (
+                    <div className="p-3 flex justify-between gap-4">
+                      <span className="text-slate-500">CAC number</span>
+                      <span className="font-semibold text-[#172C35] text-right">{selectedApp.cacNumber}</span>
+                    </div>
+                  )}
+                  <div className="p-3 space-y-1">
+                    <span className="text-slate-500 block">Description</span>
+                    <p className="text-[#172C35] leading-relaxed">{selectedApp.description}</p>
+                  </div>
+                  {selectedApp.offerings && (
+                    <div className="p-3 space-y-1">
+                      <span className="text-slate-500 block">Planned offerings</span>
+                      <p className="text-[#172C35] leading-relaxed">{selectedApp.offerings}</p>
+                    </div>
+                  )}
+                  {selectedApp.kycNote && (
+                    <div className="p-3 space-y-1">
+                      <span className="text-slate-500 block">Applicant note</span>
+                      <p className="text-[#172C35] leading-relaxed">{selectedApp.kycNote}</p>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Secure evidence files */}
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Protected evidence files ({selectedApp.evidenceFiles?.length || 0})
+                  </h3>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                    <Lock className="w-3 h-3" /> Admin-only access
+                  </span>
+                </div>
+                {!selectedApp.evidenceFiles?.length ? (
+                  <p className="text-xs text-slate-500 rounded-2xl border border-slate-200 p-4">
+                    No portfolio or evidence files attached to this application.
+                  </p>
+                ) : (
+                  <div className="rounded-2xl border border-slate-200 divide-y divide-slate-100">
+                    {selectedApp.evidenceFiles.map((file) => {
+                      const url = evidenceUrls[file.path];
+                      const isPdf = file.contentType === 'application/pdf';
+                      return (
+                        <div key={file.path} className="p-3.5 space-y-2">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                                {isPdf ? <FileText className="w-4 h-4" /> : <ImageIcon className="w-4 h-4" />}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-[#172C35] truncate">{file.name}</p>
+                                <p className="text-[11px] text-slate-500">{formatFileSize(file.sizeBytes)}</p>
+                              </div>
+                            </div>
+                            {url ? (
+                              <a
+                                href={url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="min-h-[34px] px-3 rounded-lg bg-[#2457D6] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                              >
+                                Open <ExternalLink className="w-3 h-3" />
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={loadingEvidencePath === file.path}
+                                onClick={() => void handleOpenEvidence(file.path)}
+                                className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-[#172C35] hover:bg-slate-50 shrink-0 disabled:opacity-50"
+                              >
+                                {loadingEvidencePath === file.path ? 'Loading...' : 'Load preview'}
+                              </button>
+                            )}
+                          </div>
+                          {url && !isPdf && (
+                            <img
+                              src={url}
+                              alt={file.name}
+                              className="w-full max-h-64 object-contain rounded-xl border border-slate-200 bg-slate-50"
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Review Decision Controls */}
+              <section className="space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Verification decision
+                </h3>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={decisionNote}
+                  onChange={(e) => setDecisionNote(e.target.value)}
+                  placeholder="Optional note for approve/restore; required explanation for Request More Info, Reject, or Suspend..."
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs focus:border-[#2457D6] focus:outline-none"
+                />
+                <div className="flex flex-wrap gap-2">
+                  {['pending', 'more_info_required'].includes(selectedApp.status) && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void runDecision('under_review', () => startReviewVendorApplication(selectedApp.id))
+                      }
+                      className="min-h-[38px] px-3.5 rounded-xl border border-blue-200 bg-blue-50 text-blue-800 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <SearchCheck className="w-3.5 h-3.5" />
+                      Mark Under Review
+                    </button>
+                  )}
+
+                  {['pending', 'under_review', 'rejected'].includes(selectedApp.status) && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void runDecision('more_info', () =>
+                          requestMoreInfoVendorApplication(selectedApp.id, decisionNote)
+                        )
+                      }
+                      className="min-h-[38px] px-3.5 rounded-xl border border-orange-200 bg-orange-50 text-orange-800 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5" />
+                      Request More Info
+                    </button>
+                  )}
+
+                  {['pending', 'under_review', 'more_info_required', 'rejected'].includes(selectedApp.status) && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void runDecision('approve', () =>
+                          approveVendorApplication(selectedApp.id, decisionNote)
+                        )
+                      }
+                      className="min-h-[38px] px-4 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Approve Vendor
+                    </button>
+                  )}
+
+                  {['pending', 'under_review', 'more_info_required'].includes(selectedApp.status) && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void runDecision('reject', () =>
+                          rejectVendorApplication(
+                            selectedApp.id,
+                            decisionNote.trim() || 'Insufficient business details provided.'
+                          )
+                        )
+                      }
+                      className="min-h-[38px] px-3.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      Reject
+                    </button>
+                  )}
+
+                  {selectedApp.status === 'approved' && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void runDecision('suspend', () =>
+                          suspendVendor(selectedApp.id, decisionNote)
+                        )
+                      }
+                      className="min-h-[38px] px-4 rounded-xl bg-rose-700 text-white text-xs font-bold hover:bg-rose-800 inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Ban className="w-3.5 h-3.5" />
+                      Suspend Vendor
+                    </button>
+                  )}
+
+                  {selectedApp.status === 'suspended' && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void runDecision('restore', () =>
+                          restoreVendor(selectedApp.id, decisionNote)
+                        )
+                      }
+                      className="min-h-[38px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3] inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Restore Vendor
+                    </button>
+                  )}
+                </div>
+              </section>
+
+              {/* Strictly private internal admin notes */}
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Private internal review notes
+                  </h3>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-700">
+                    <Lock className="w-3 h-3" /> Hidden from applicant
+                  </span>
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!internalNoteText.trim()) return;
+                    await addVendorInternalNote(selectedApp.id, internalNoteText);
+                    setInternalNoteText('');
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    value={internalNoteText}
+                    onChange={(e) => setInternalNoteText(e.target.value)}
+                    maxLength={1000}
+                    placeholder="Add internal review note..."
+                    className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 text-xs focus:border-[#2457D6] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!internalNoteText.trim()}
+                    className="min-h-[40px] px-4 rounded-xl bg-[#172C35] text-white text-xs font-semibold disabled:opacity-40"
+                  >
+                    Save
+                  </button>
+                </form>
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 divide-y divide-slate-200/70">
+                  {loadingNotes ? (
+                    <p className="p-3 text-xs text-slate-500">Loading private notes...</p>
+                  ) : internalNotes.length === 0 ? (
+                    <p className="p-3 text-xs text-slate-500">No private notes yet.</p>
+                  ) : (
+                    internalNotes.map((n) => (
+                      <div key={n.id} className="p-3 space-y-0.5">
+                        <p className="text-xs text-[#172C35] leading-relaxed">{n.text}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {n.authorEmail || n.authorUid} · {formatDateUTC(n.createdAt)}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+
+              {/* Decision history from immutable adminAuditLogs */}
+              <section className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 inline-flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5" /> Decision history
+                </h3>
+                <div className="rounded-2xl border border-slate-200 divide-y divide-slate-100">
+                  {selectedAppAuditHistory.length === 0 ? (
+                    <p className="p-3 text-xs text-slate-500">
+                      No administrative actions recorded for this application yet.
+                    </p>
+                  ) : (
+                    selectedAppAuditHistory.map((log) => (
+                      <div key={log.id} className="p-3 space-y-0.5">
+                        <p className="text-xs font-semibold text-[#172C35]">{log.action}</p>
+                        {log.note && <p className="text-xs text-slate-600">{log.note}</p>}
+                        <p className="text-[11px] text-slate-500">
+                          Admin {log.adminUid.slice(0, 8)}… · {formatDateUTC(log.createdAt)}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            </div>
+          </div>
         </div>
       )}
     </div>

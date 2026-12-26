@@ -1,4 +1,13 @@
-export type VendorStatus = 'none' | 'pending' | 'approved' | 'rejected';
+export type VendorApplicationStatus =
+  | 'draft'
+  | 'pending'
+  | 'under_review'
+  | 'more_info_required'
+  | 'approved'
+  | 'rejected'
+  | 'suspended';
+export type VendorStatus = 'none' | VendorApplicationStatus;
+export type VendorType = 'individual' | 'registered_business';
 export type ListingStatus = 'active' | 'draft' | 'paused' | 'removed';
 export type OrderStatus = 'pending' | 'accepted' | 'preparing' | 'ready' | 'dispatched' | 'completed' | 'cancelled' | 'rejected';
 export type BookingStatus = 'requested' | 'confirmed' | 'rescheduled' | 'completed' | 'cancelled' | 'rejected';
@@ -30,19 +39,49 @@ export interface UserProfile {
   updatedAt: string;
 }
 
+export interface VendorEvidenceFile {
+  name: string;
+  path: string;
+  contentType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+}
+
+export interface VendorInternalNote {
+  id: string;
+  authorUid: string;
+  authorEmail?: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface VendorApplication {
   id: string;
   applicantUid: string;
+  userId?: string;
+  fullName?: string;
   businessName: string;
+  vendorType?: VendorType;
   description: string;
   category: string;
   contactPhone: string;
+  phoneNumber?: string;
   contactEmail: string;
+  email?: string;
   location: string;
+  address?: string;
+  offerings?: string;
+  cacNumber?: string;
+  evidenceFiles?: VendorEvidenceFile[];
   logoUrl?: string;
   kycNote?: string;
-  status: 'pending' | 'approved' | 'rejected';
+  status: VendorApplicationStatus;
   reviewNote?: string;
+  rejectionReason?: string;
+  infoRequestNote?: string;
+  submittedAt?: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
   createdAt: string;
   updatedAt: string;
 }

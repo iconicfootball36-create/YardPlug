@@ -141,7 +141,10 @@ export const ServiceDetailsPage: React.FC = () => {
                 <MapPin className="w-4 h-4 text-[#2457D6]" />
                 {service.location}
               </span>
-              <span className="inline-flex items-center gap-1 text-[#2457D6]">
+              <span
+                className="inline-flex items-center gap-1 text-[#2457D6]"
+                title="Required checks completed by YardPlug. Verification does not guarantee product quality or vendor performance."
+              >
                 <BadgeCheck className="w-4 h-4" />
                 Verified provider
               </span>
