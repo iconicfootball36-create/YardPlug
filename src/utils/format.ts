@@ -68,3 +68,4 @@ export const NIGERIA_LOCATIONS = [
 ];
 
 export const DELIVERY_FEE_KOBO = 80000; // ₦800 local campus/town delivery
+export const BLUE_TICK_FEE_KOBO = 100000; // ₦1,000 one-time verified seller Blue Tick fee

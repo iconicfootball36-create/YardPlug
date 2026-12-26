@@ -27,13 +27,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import {
-  INITIAL_CATEGORIES,
-  INITIAL_PRODUCTS,
-  INITIAL_REVIEWS,
-  INITIAL_SERVICES,
-  INITIAL_STORES,
-} from '../data/catalogSeed';
+import { INITIAL_CATEGORIES } from '../data/catalogSeed';
 import {
   OperationType,
   auth,
@@ -85,8 +79,11 @@ import {
   VendorApplicationStatus,
   VendorEvidenceFile,
   VendorType,
+  VerificationPaymentMethod,
+  VerificationRequest,
+  VerificationRequestStatus,
 } from '../types/marketplace';
-import { createSafeId } from '../utils/format';
+import { BLUE_TICK_FEE_KOBO, createSafeId } from '../utils/format';
 import { toIsoString } from '../utils/time';
 
 const CART_KEY = 'yardplug_cart_v1';
@@ -96,6 +93,29 @@ const PREF_KEY = 'yardplug_notif_prefs_v1';
 const INTEREST_KEY = 'yardplug_interests_v1';
 const DISMISSED_NOTIF_KEY = 'yardplug_dismissed_notifs_v1';
 const READ_NOTIF_KEY = 'yardplug_read_notifs_v1';
+
+const LEGACY_DEMO_IDS = new Set([
+  'prod_cobalt_hoodie',
+  'prod_leather_crossbody',
+  'prod_jollof_box',
+  'prod_wireless_earbuds',
+  'prod_pantry_bundle',
+  'prod_study_pack',
+  'prod_shea_skincare',
+  'prod_rechargeable_lamp',
+  'srv_knotless_braids',
+  'srv_taper_fade',
+  'srv_laptop_repair',
+  'srv_laundry_pickup',
+  'srv_tailoring_fit',
+  'srv_event_makeup',
+  'store_ekiti_threads',
+  'store_tunde_kitchen',
+  'store_ada_leather',
+  'store_velvet_braids',
+  'store_crown_cuts',
+  'store_bytefix_hub',
+]);
 
 function readIdList(key: string): string[] {
   try {
@@ -224,7 +244,7 @@ interface MarketplaceContextValue {
 
   // YardPlug Promote
   promotions: Promotion[];
-  submitPromotion: (input: { listingTitle: string; budgetKobo: number; durationDays: number }) => Promise<void>;
+  submitPromotion: (input: { listingTitle: string; budgetKobo: number; durationDays: number }) => Promise<boolean>;
   updatePromotionStatus: (promoId: string, status: PromotionStatus, rejectionReason?: string) => Promise<void>;
 
   // Admin Campaigns & Delivery
@@ -296,11 +316,24 @@ interface MarketplaceContextValue {
     asDraft?: boolean;
   }) => Promise<VendorApplication | null>;
   addVendorProduct: (input: Omit<Product, 'id' | 'storeId' | 'ownerUid' | 'vendorName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<boolean>;
-  updateVendorProduct: (productId: string, patch: Partial<Product>) => Promise<void>;
-  removeVendorProduct: (productId: string) => Promise<void>;
+  updateVendorProduct: (productId: string, patch: Partial<Product>) => Promise<boolean>;
+  removeVendorProduct: (productId: string) => Promise<boolean>;
   addVendorService: (input: Omit<Service, 'id' | 'storeId' | 'ownerUid' | 'providerName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<boolean>;
-  updateVendorService: (serviceId: string, patch: Partial<Service>) => Promise<void>;
+  updateVendorService: (serviceId: string, patch: Partial<Service>) => Promise<boolean>;
+  removeVendorService: (serviceId: string) => Promise<boolean>;
   updateStoreSettings: (patch: Partial<Store>) => Promise<void>;
+  verificationRequests: VerificationRequest[];
+  submitBlueTickPayment: (input: {
+    paymentMethod: VerificationPaymentMethod;
+    paymentReference: string;
+    payerName?: string;
+    proofImageUrl?: string;
+  }) => Promise<boolean>;
+  reviewBlueTickPayment: (
+    requestId: string,
+    decision: 'approved' | 'rejected',
+    rejectionReason?: string
+  ) => Promise<void>;
 
   // Admin
   reports: Report[];
@@ -340,15 +373,46 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   });
 
   const [categories] = useState<Category[]>(INITIAL_CATEGORIES);
-  const [stores, setStores] = useState<Store[]>(INITIAL_STORES);
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
-  const [services, setServices] = useState<Service[]>(INITIAL_SERVICES);
-  const [reviews, setReviews] = useState<Review[]>(INITIAL_REVIEWS);
+  const [stores, setStores] = useState<Store[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
+  const [reviews, setReviews] = useState<Review[]>([]);
+
+  const publicStoresRef = useRef<Store[]>([]);
+  const ownedStoresRef = useRef<Store[]>([]);
+  const publicProductsRef = useRef<Product[]>([]);
+  const ownedProductsRef = useRef<Product[]>([]);
+  const publicServicesRef = useRef<Service[]>([]);
+  const ownedServicesRef = useRef<Service[]>([]);
+
+  const syncStoresFromRefs = useCallback(() => {
+    const map = new Map<string, Store>();
+    publicStoresRef.current.forEach((s) => map.set(s.id, s));
+    ownedStoresRef.current.forEach((s) => map.set(s.id, s));
+    setStores(Array.from(map.values()));
+  }, []);
+
+  const syncProductsFromRefs = useCallback(() => {
+    const map = new Map<string, Product>();
+    publicProductsRef.current.forEach((p) => map.set(p.id, p));
+    ownedProductsRef.current.forEach((p) => map.set(p.id, p));
+    setProducts(Array.from(map.values()));
+  }, []);
+
+  const syncServicesFromRefs = useCallback(() => {
+    const map = new Map<string, Service>();
+    publicServicesRef.current.forEach((s) => map.set(s.id, s));
+    ownedServicesRef.current.forEach((s) => map.set(s.id, s));
+    setServices(Array.from(map.values()));
+  }, []);
 
   const [favorites, setFavorites] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(FAV_KEY);
-      return raw ? JSON.parse(raw) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string' && !LEGACY_DEMO_IDS.has(id))
+        : [];
     } catch {
       return [];
     }
@@ -357,7 +421,16 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
       const raw = localStorage.getItem(CART_KEY);
-      return raw ? JSON.parse(raw) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (item): item is CartItem =>
+              Boolean(item) &&
+              typeof item.productId === 'string' &&
+              !LEGACY_DEMO_IDS.has(item.productId) &&
+              !LEGACY_DEMO_IDS.has(item.storeId)
+          )
+        : [];
     } catch {
       return [];
     }
@@ -402,6 +475,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   });
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [verificationRequests, setVerificationRequests] = useState<VerificationRequest[]>([]);
   const [campaigns, setCampaigns] = useState<NotificationCampaign[]>([]);
   const [deliveryLogs, setDeliveryLogs] = useState<NotificationDeliveryLog[]>([]);
   const [notificationJobs, setNotificationJobs] = useState<NotificationJob[]>([]);
@@ -802,20 +876,52 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const unsubMyStores = onSnapshot(
       query(collection(db, 'stores'), where('ownerUid', '==', uid), limit(5)),
       (snap) => {
-        if (snap.empty) return;
-        const owned = snap.docs.map((d) => {
+        ownedStoresRef.current = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
           return {
             ...(data as unknown as Store),
+            id: d.id,
+            verifiedPaidAt: data.verifiedPaidAt ? toIsoString(data.verifiedPaidAt) : undefined,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        syncStoresFromRefs();
+      },
+      () => {}
+    );
+
+    // Real-time Owned Products & Services listeners (keeps vendor's active + paused listings synced)
+    const unsubMyProducts = onSnapshot(
+      query(collection(db, 'products'), where('ownerUid', '==', uid), limit(60)),
+      (snap) => {
+        ownedProductsRef.current = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            ...(data as unknown as Product),
             id: d.id,
             createdAt: toIsoString(data.createdAt),
             updatedAt: toIsoString(data.updatedAt),
           };
         });
-        setStores((prev) => {
-          const ownedIds = new Set(owned.map((s) => s.id));
-          return [...owned, ...prev.filter((s) => !ownedIds.has(s.id))];
+        syncProductsFromRefs();
+      },
+      () => {}
+    );
+
+    const unsubMyServices = onSnapshot(
+      query(collection(db, 'services'), where('ownerUid', '==', uid), limit(60)),
+      (snap) => {
+        ownedServicesRef.current = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            ...(data as unknown as Service),
+            id: d.id,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
         });
+        syncServicesFromRefs();
       },
       () => {}
     );
@@ -917,6 +1023,40 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         );
       },
       () => {}
+    );
+
+    const verifQuery = isAdminFlag
+      ? query(collection(db, 'verificationRequests'), limit(80))
+      : query(collection(db, 'verificationRequests'), where('vendorUid', '==', uid), limit(15));
+    const unsubVerificationReqs = onSnapshot(
+      verifQuery,
+      (snap) => {
+        const list: VerificationRequest[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            storeId: String(data.storeId || ''),
+            vendorUid: String(data.vendorUid || ''),
+            storeName: String(data.storeName || ''),
+            amountKobo: Number(data.amountKobo || BLUE_TICK_FEE_KOBO),
+            paymentMethod: (data.paymentMethod as VerificationPaymentMethod) || 'bank_transfer',
+            paymentReference: String(data.paymentReference || ''),
+            payerName: data.payerName ? String(data.payerName) : undefined,
+            proofImageUrl: data.proofImageUrl ? String(data.proofImageUrl) : undefined,
+            status: (data.status as VerificationRequestStatus) || 'pending',
+            rejectionReason: data.rejectionReason ? String(data.rejectionReason) : undefined,
+            reviewedBy: data.reviewedBy ? String(data.reviewedBy) : undefined,
+            reviewedAt: data.reviewedAt ? toIsoString(data.reviewedAt) : undefined,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setVerificationRequests(list);
+      },
+      (err) => {
+        console.warn('Verification requests listener error:', err);
+      }
     );
 
     // Real-time Vendor Applications listener (admin sees every application, users see their own)
@@ -1068,55 +1208,107 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       activeUnsubNotifs();
       unsubProfile();
       unsubMyStores();
+      unsubMyProducts();
+      unsubMyServices();
       unsubTokens();
       unsubBuyerConvs();
       unsubVendorConvs();
       unsubPromos();
+      unsubVerificationReqs();
       unsubVendorApps();
       if (unsubCampaigns) unsubCampaigns();
       if (unsubLogs) unsubLogs();
       if (unsubJobs) unsubJobs();
       if (unsubAuditLogs) unsubAuditLogs();
+      ownedStoresRef.current = [];
+      ownedProductsRef.current = [];
+      ownedServicesRef.current = [];
+      syncStoresFromRefs();
+      syncProductsFromRefs();
+      syncServicesFromRefs();
     };
-  }, [authReady, firebaseUser, isAdminFlag, notificationsLimit]);
+  }, [authReady, firebaseUser, isAdminFlag, notificationsLimit, syncProductsFromRefs, syncServicesFromRefs, syncStoresFromRefs]);
 
-  // Public catalog fetch from Firestore (merges live approved listings with starter catalog)
+  // Public live catalog listeners from Firestore (stores, active products, active services, reviews)
   useEffect(() => {
     if (!firebaseConfigured) return;
-    const fetchCatalog = async () => {
-      try {
-        const [prodSnap, srvSnap, storeSnap] = await Promise.all([
-          getDocs(query(collection(db, 'products'), where('status', '==', 'active'), limit(40))),
-          getDocs(query(collection(db, 'services'), where('status', '==', 'active'), limit(40))),
-          getDocs(query(collection(db, 'stores'), where('status', '==', 'active'), limit(30))),
-        ]);
-        if (!storeSnap.empty) {
-          const remoteStores = storeSnap.docs.map((d) => ({ ...(d.data() as Store), id: d.id }));
-          setStores((prev) => {
-            const ids = new Set(remoteStores.map((s) => s.id));
-            return [...remoteStores, ...prev.filter((s) => !ids.has(s.id))];
-          });
-        }
-        if (!prodSnap.empty) {
-          const remoteProducts = prodSnap.docs.map((d) => ({ ...(d.data() as Product), id: d.id }));
-          setProducts((prev) => {
-            const ids = new Set(remoteProducts.map((p) => p.id));
-            return [...remoteProducts, ...prev.filter((p) => !ids.has(p.id))];
-          });
-        }
-        if (!srvSnap.empty) {
-          const remoteServices = srvSnap.docs.map((d) => ({ ...(d.data() as Service), id: d.id }));
-          setServices((prev) => {
-            const ids = new Set(remoteServices.map((s) => s.id));
-            return [...remoteServices, ...prev.filter((s) => !ids.has(s.id))];
-          });
-        }
-      } catch {
-        // Silent fallback to curated starter catalog if offline or unseeded
-      }
+
+    const unsubStores = onSnapshot(
+      query(collection(db, 'stores'), where('status', '==', 'active'), limit(40)),
+      (snap) => {
+        publicStoresRef.current = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            ...(data as unknown as Store),
+            id: d.id,
+            verifiedPaidAt: data.verifiedPaidAt ? toIsoString(data.verifiedPaidAt) : undefined,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        syncStoresFromRefs();
+      },
+      () => {}
+    );
+
+    const unsubProducts = onSnapshot(
+      query(collection(db, 'products'), where('status', '==', 'active'), limit(60)),
+      (snap) => {
+        publicProductsRef.current = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            ...(data as unknown as Product),
+            id: d.id,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        syncProductsFromRefs();
+      },
+      () => {}
+    );
+
+    const unsubServices = onSnapshot(
+      query(collection(db, 'services'), where('status', '==', 'active'), limit(60)),
+      (snap) => {
+        publicServicesRef.current = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            ...(data as unknown as Service),
+            id: d.id,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        syncServicesFromRefs();
+      },
+      () => {}
+    );
+
+    const unsubReviews = onSnapshot(
+      query(collection(db, 'reviews'), limit(60)),
+      (snap) => {
+        setReviews(
+          snap.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              ...(data as unknown as Review),
+              id: d.id,
+              createdAt: toIsoString(data.createdAt),
+            };
+          })
+        );
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubStores();
+      unsubProducts();
+      unsubServices();
+      unsubReviews();
     };
-    void fetchCatalog();
-  }, []);
+  }, [syncProductsFromRefs, syncServicesFromRefs, syncStoresFromRefs]);
 
   // Auth actions
 
@@ -1209,6 +1401,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setIsDemoMode(false);
     setIsAdminFlag(false);
     setProfile(null);
+    setVerificationRequests([]);
     firestoreNotifIdsRef.current.clear();
     setNotifications(
       dismissedNotifIdsRef.current.has('notif_welcome')
@@ -1237,77 +1430,21 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         uid: demoUid,
         displayName:
           role === 'vendor'
-            ? 'Seyi Adeyemi (Demo Vendor)'
+            ? 'Seyi Adeyemi (Preview Vendor)'
             : role === 'admin'
-              ? 'YardPlug Admin (Demo Preview)'
-              : 'Tolu Okafor (Demo Buyer)',
-        email: `${role}-demo@yardplug.local`,
+              ? 'YardPlug Admin (Preview)'
+              : 'Tolu Okafor (Preview Buyer)',
+        email: `${role}-preview@yardplug.local`,
         phone: '0803 000 1122',
         location: 'Oye-Ekiti',
         vendorStatus: role === 'vendor' ? 'approved' : 'none',
-        storeId: role === 'vendor' ? 'store_ekiti_threads' : undefined,
+        storeId: undefined,
         favoriteIds: favorites,
         createdAt: now,
         updatedAt: now,
       });
 
-      if (role === 'vendor' && orders.length === 0) {
-        setOrders([
-          {
-            id: 'ord_demo_104',
-            buyerUid: 'buyer_seed_1',
-            vendorUid: 'vendor_demo_1',
-            storeId: 'store_ekiti_threads',
-            storeName: 'Ekiti Threads',
-            fulfillment: 'delivery',
-            deliveryAddress: 'Phase II Hostel Area, Oye-Ekiti',
-            customerName: 'Damilola O.',
-            customerPhone: '0806 555 0199',
-            subtotalKobo: 2450000,
-            deliveryFeeKobo: 80000,
-            totalKobo: 2530000,
-            paymentMethod: 'flutterwave_pending',
-            paymentStatus: 'pending_verification',
-            status: 'pending',
-            itemsCount: 1,
-            itemsSummary: '1× Heavyweight Cobalt & Charcoal Hoodie',
-            createdAt: now,
-            updatedAt: now,
-          },
-        ]);
-      }
-
-      if (role === 'admin' && vendorApplications.length === 0) {
-        setVendorApplications([
-          {
-            id: 'app_demo_1',
-            applicantUid: 'applicant_seed_1',
-            businessName: 'Campus Lens Studio',
-            description: 'Portrait photography, matriculation shoots, and fast digital delivery around FUOYE.',
-            category: 'Photography',
-            contactPhone: '0813 444 9021',
-            contactEmail: 'lens@example.ng',
-            location: 'Oye Phase II (FUOYE)',
-            kycNote: 'Student ID & NIN ready for manual admin verification.',
-            status: 'pending',
-            createdAt: now,
-            updatedAt: now,
-          },
-        ]);
-        setReports([
-          {
-            id: 'rep_demo_1',
-            reporterUid: 'buyer_seed_2',
-            targetId: 'prod_wireless_earbuds',
-            targetType: 'product',
-            reason: 'Clarification requested on warranty duration before purchase.',
-            status: 'open',
-            createdAt: now,
-          },
-        ]);
-      }
-
-      // Seed local interactive demo notifications (skipping any the user already dismissed)
+      // Seed local interactive preview notifications (skipping any the user already dismissed)
       const rawDemoNotifs: AppNotification[] = [
         {
           id: 'notif_demo_order',
@@ -1315,7 +1452,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           type: 'order_accepted',
           category: 'orders',
           title: 'Sample preview: Order update',
-          body: 'Ekiti Threads accepted your demo order and started preparing it.',
+          body: 'Your preview order status was updated.',
           actionUrl: '/orders',
           read: readNotifIdsRef.current.has('notif_demo_order'),
           createdAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
@@ -1326,7 +1463,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           type: 'booking_reminder_24h',
           category: 'bookings',
           title: 'Sample preview: Upcoming booking',
-          body: 'Remember to confirm your slot with Royal Fade Studio.',
+          body: 'Remember to confirm your upcoming appointment.',
           actionUrl: '/bookings',
           read: readNotifIdsRef.current.has('notif_demo_booking'),
           createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
@@ -1344,30 +1481,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         });
       }
 
-      if (role === 'vendor' && promotions.length === 0) {
-        setPromotions([
-          {
-            id: 'promo_demo_1',
-            storeId: 'store_ekiti_threads',
-            vendorUid: demoUid,
-            storeName: 'Ekiti Threads',
-            listingTitle: 'Heavyweight Cobalt & Charcoal Hoodie',
-            budgetKobo: 500000,
-            durationDays: 7,
-            status: 'pending',
-            createdAt: now,
-            updatedAt: now,
-          },
-        ]);
-      }
-
       pushToast(
         'Demo preview mode active',
         'This is an interactive local preview — not real authentication or backend payments.',
         'warning'
       );
     },
-    [favorites, orders.length, promotions.length, pushToast, vendorApplications.length]
+    [favorites, pushToast]
   );
 
   const updateUserProfile = useCallback(
@@ -1958,7 +2078,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           firestoreDoc.compareAtPriceKobo = Math.round(compareAtPriceKobo);
         }
         if (imageUrl && imageUrl.trim()) {
-          firestoreDoc.imageUrl = imageUrl.trim().slice(0, 500);
+          firestoreDoc.imageUrl = imageUrl.trim().slice(0, 250000);
         }
         if (Array.isArray(gallery) && gallery.length > 0) {
           firestoreDoc.gallery = gallery.filter((g) => typeof g === 'string' && g.trim()).slice(0, 8);
@@ -1985,38 +2105,117 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   const updateVendorProduct = useCallback(
-    async (productId: string, patch: Partial<Product>) => {
-      if (firebaseUser && !isDemoMode) {
+    async (productId: string, patch: Partial<Product>): Promise<boolean> => {
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
         try {
-          await updateDoc(doc(db, 'products', productId), {
-            ...patch,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          console.warn('Updated product locally:', err);
+          await firebaseUser.reload();
+        } catch {
+          // ignore
         }
       }
-      setProducts((prev) =>
-        prev.map((p) => (p.id === productId ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p))
-      );
-      pushToast('Product updated', undefined, 'success');
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast('Email verification required', 'Verify your email before updating products.', 'error');
+        return false;
+      }
+
+      const firestorePatch: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      const localPatch: Partial<Product> = {
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (patch.title !== undefined) {
+        const t = patch.title.trim().slice(0, 120);
+        if (t.length < 2) {
+          pushToast('Product title too short', 'Enter at least 2 characters.', 'error');
+          return false;
+        }
+        firestorePatch.title = t;
+        localPatch.title = t;
+      }
+      if (patch.description !== undefined) {
+        const d = patch.description.trim().slice(0, 1200);
+        if (d.length < 5) {
+          pushToast('Description too short', 'Enter at least 5 characters.', 'error');
+          return false;
+        }
+        firestorePatch.description = d;
+        localPatch.description = d;
+      }
+      if (patch.category !== undefined) {
+        const c = (patch.category !== 'all' ? patch.category : 'fashion').slice(0, 60);
+        firestorePatch.category = c;
+        localPatch.category = c as Product['category'];
+      }
+      if (patch.priceKobo !== undefined) {
+        const priceKobo = Math.max(0, Math.round(Number(patch.priceKobo) || 0));
+        if (priceKobo <= 0) {
+          pushToast('Invalid price', 'Price must be greater than ₦0.', 'error');
+          return false;
+        }
+        firestorePatch.priceKobo = priceKobo;
+        localPatch.priceKobo = priceKobo;
+      }
+      if (patch.stock !== undefined) {
+        const stock = Math.min(100000, Math.max(0, Math.round(Number(patch.stock) || 0)));
+        firestorePatch.stock = stock;
+        localPatch.stock = stock;
+      }
+      if (patch.location !== undefined) {
+        const loc = patch.location.trim().slice(0, 120);
+        if (loc.length >= 2) {
+          firestorePatch.location = loc;
+          localPatch.location = loc;
+        }
+      }
+      if (patch.status !== undefined) {
+        firestorePatch.status = patch.status;
+        localPatch.status = patch.status;
+      }
+      if (patch.imageUrl !== undefined) {
+        const img = patch.imageUrl.trim().slice(0, 250000);
+        firestorePatch.imageUrl = img;
+        localPatch.imageUrl = img || undefined;
+      }
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'products', productId), firestorePatch);
+        } catch (err) {
+          console.warn('Failed to update product:', err);
+          pushToast(
+            'Could not update product',
+            err instanceof Error ? err.message : 'Please check your store status and try again.',
+            'error'
+          );
+          return false;
+        }
+      }
+
+      setProducts((prev) => prev.map((p) => (p.id === productId ? { ...p, ...localPatch } : p)));
+      pushToast('Product updated', localPatch.title, 'success');
+      return true;
     },
     [firebaseUser, isDemoMode, pushToast]
   );
 
   const removeVendorProduct = useCallback(
-    async (productId: string) => {
+    async (productId: string): Promise<boolean> => {
       if (firebaseUser && !isDemoMode) {
         try {
           await deleteDoc(doc(db, 'products', productId));
         } catch (err) {
           console.warn('Failed to delete product from Firestore:', err);
-          pushToast('Could not remove product', 'Please try again shortly.', 'error');
-          return;
+          pushToast('Could not delete product', 'Please try again shortly.', 'error');
+          return false;
         }
       }
+      publicProductsRef.current = publicProductsRef.current.filter((p) => p.id !== productId);
+      ownedProductsRef.current = ownedProductsRef.current.filter((p) => p.id !== productId);
       setProducts((prev) => prev.filter((p) => p.id !== productId));
-      pushToast('Product removed', undefined, 'info');
+      pushToast('Product deleted', undefined, 'info');
+      return true;
     },
     [firebaseUser, isDemoMode, pushToast]
   );
@@ -2110,7 +2309,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           updatedAt: serverTimestamp(),
         };
         if (imageUrl && imageUrl.trim()) {
-          firestoreDoc.imageUrl = imageUrl.trim().slice(0, 500);
+          firestoreDoc.imageUrl = imageUrl.trim().slice(0, 250000);
         }
 
         try {
@@ -2134,13 +2333,124 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   const updateVendorService = useCallback(
-    async (serviceId: string, patch: Partial<Service>) => {
-      setServices((prev) =>
-        prev.map((s) => (s.id === serviceId ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s))
-      );
-      pushToast('Service updated', undefined, 'success');
+    async (serviceId: string, patch: Partial<Service>): Promise<boolean> => {
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {
+          // ignore
+        }
+      }
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast('Email verification required', 'Verify your email before updating services.', 'error');
+        return false;
+      }
+
+      const firestorePatch: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      const localPatch: Partial<Service> = {
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (patch.title !== undefined) {
+        const t = patch.title.trim().slice(0, 120);
+        if (t.length < 2) {
+          pushToast('Service name too short', 'Enter at least 2 characters.', 'error');
+          return false;
+        }
+        firestorePatch.title = t;
+        localPatch.title = t;
+      }
+      if (patch.description !== undefined) {
+        const d = patch.description.trim().slice(0, 1200);
+        if (d.length < 5) {
+          pushToast('Description too short', 'Enter at least 5 characters.', 'error');
+          return false;
+        }
+        firestorePatch.description = d;
+        localPatch.description = d;
+      }
+      if (patch.category !== undefined) {
+        const c = (patch.category !== 'all' ? patch.category : 'beauty').slice(0, 60);
+        firestorePatch.category = c;
+        localPatch.category = c as Service['category'];
+      }
+      if (patch.startingPriceKobo !== undefined) {
+        const priceKobo = Math.max(0, Math.round(Number(patch.startingPriceKobo) || 0));
+        if (priceKobo <= 0) {
+          pushToast('Invalid price', 'Starting price must be greater than ₦0.', 'error');
+          return false;
+        }
+        firestorePatch.startingPriceKobo = priceKobo;
+        localPatch.startingPriceKobo = priceKobo;
+      }
+      if (patch.durationMinutes !== undefined) {
+        const dur = Math.min(1440, Math.max(15, Math.round(Number(patch.durationMinutes) || 60)));
+        firestorePatch.durationMinutes = dur;
+        localPatch.durationMinutes = dur;
+      }
+      if (patch.availableSlots !== undefined) {
+        const slots = patch.availableSlots.map((s) => s.trim()).filter(Boolean).slice(0, 20);
+        firestorePatch.availableSlots = slots;
+        localPatch.availableSlots = slots;
+      }
+      if (patch.location !== undefined) {
+        const loc = patch.location.trim().slice(0, 120);
+        if (loc.length >= 2) {
+          firestorePatch.location = loc;
+          localPatch.location = loc;
+        }
+      }
+      if (patch.status !== undefined) {
+        firestorePatch.status = patch.status;
+        localPatch.status = patch.status;
+      }
+      if (patch.imageUrl !== undefined) {
+        const img = patch.imageUrl.trim().slice(0, 250000);
+        firestorePatch.imageUrl = img;
+        localPatch.imageUrl = img || undefined;
+      }
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'services', serviceId), firestorePatch);
+        } catch (err) {
+          console.warn('Failed to update service:', err);
+          pushToast(
+            'Could not update service',
+            err instanceof Error ? err.message : 'Please check your store status and try again.',
+            'error'
+          );
+          return false;
+        }
+      }
+
+      setServices((prev) => prev.map((s) => (s.id === serviceId ? { ...s, ...localPatch } : s)));
+      pushToast('Service updated', localPatch.title, 'success');
+      return true;
     },
-    [pushToast]
+    [firebaseUser, isDemoMode, pushToast]
+  );
+
+  const removeVendorService = useCallback(
+    async (serviceId: string): Promise<boolean> => {
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await deleteDoc(doc(db, 'services', serviceId));
+        } catch (err) {
+          console.warn('Failed to delete service from Firestore:', err);
+          pushToast('Could not delete service', 'Please try again shortly.', 'error');
+          return false;
+        }
+      }
+      publicServicesRef.current = publicServicesRef.current.filter((s) => s.id !== serviceId);
+      ownedServicesRef.current = ownedServicesRef.current.filter((s) => s.id !== serviceId);
+      setServices((prev) => prev.filter((s) => s.id !== serviceId));
+      pushToast('Service deleted', undefined, 'info');
+      return true;
+    },
+    [firebaseUser, isDemoMode, pushToast]
   );
 
   const updateStoreSettings = useCallback(
@@ -2322,6 +2632,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
       // Reuse an existing store for this owner if one already exists in Firestore
       let existingStoreId: string | null = null;
+      let existingStoreVerified = false;
       if (!isDemoMode) {
         try {
           const existingSnap = await getDocs(
@@ -2329,6 +2640,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           );
           if (!existingSnap.empty) {
             existingStoreId = existingSnap.docs[0].id;
+            existingStoreVerified = Boolean(existingSnap.docs[0].data()?.verified);
           }
         } catch {
           existingStoreId = null;
@@ -2342,7 +2654,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         description: app.description,
         category: app.category,
         location: app.location,
-        verified: true,
+        verified: existingStoreVerified,
         rating: 5,
         reviewCount: 0,
         status: 'active',
@@ -2368,7 +2680,6 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               description: (app.description || '').slice(0, 600),
               category: app.category.slice(0, 60),
               location: app.location.slice(0, 120),
-              verified: true,
               status: 'active',
               updatedAt: serverTimestamp(),
             });
@@ -2380,7 +2691,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               description: (app.description || '').slice(0, 600),
               category: app.category.slice(0, 60),
               location: app.location.slice(0, 120),
-              verified: true,
+              verified: false,
               rating: 5,
               reviewCount: 0,
               status: 'active',
@@ -2399,8 +2710,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             action: 'Approved vendor application',
             auditNote: cleanNote || `${existingStoreId ? 'Activated' : 'Created'} store ${app.businessName}`,
             notifType: 'vendor_application_approved',
-            notifTitle: 'Vendor application approved',
-            notifBody: `Congratulations! ${app.businessName} is verified and ready to publish products and services.`,
+            notifTitle: 'Store approved — ready to sell',
+            notifBody: `${app.businessName} is now active! Start publishing products or services, and unlock your Verified Seller Blue Tick for ₦1,000 in Seller Dashboard.`,
             eventKey: 'approved',
           });
           await batch.commit();
@@ -2430,11 +2741,15 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             : a
         )
       );
-      setStores((prev) =>
-        prev.some((s) => s.id === storeId)
-          ? prev.map((s) => (s.id === storeId ? { ...s, status: 'active', verified: true, updatedAt: now } : s))
-          : [newStore, ...prev]
-      );
+      const mergeApprovedStore = (list: Store[]) =>
+        list.some((s) => s.id === storeId)
+          ? list.map((s) => (s.id === storeId ? { ...s, status: 'active' as const, updatedAt: now } : s))
+          : [newStore, ...list];
+      publicStoresRef.current = mergeApprovedStore(publicStoresRef.current);
+      if (app.applicantUid === firebaseUser.uid) {
+        ownedStoresRef.current = mergeApprovedStore(ownedStoresRef.current);
+      }
+      setStores(mergeApprovedStore);
       if (app.applicantUid === firebaseUser.uid) {
         setProfile((prev) =>
           prev ? { ...prev, vendorStatus: 'approved', storeId, updatedAt: now } : prev
@@ -2608,7 +2923,6 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           storeSnap.docs.forEach((sDoc) => {
             batch.update(sDoc.ref, {
               status: 'active',
-              verified: true,
               updatedAt: serverTimestamp(),
             });
           });
@@ -2645,7 +2959,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         )
       );
       setStores((prev) =>
-        prev.map((s) => (s.ownerUid === app.applicantUid ? { ...s, status: 'active', verified: true, updatedAt: now } : s))
+        prev.map((s) => (s.ownerUid === app.applicantUid ? { ...s, status: 'active', updatedAt: now } : s))
       );
       pushToast('Vendor restored', `${app.businessName} is active again.`, 'success');
     },
@@ -3220,31 +3534,66 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   // YardPlug Promote
   const submitPromotion = useCallback(
-    async (input: { listingTitle: string; budgetKobo: number; durationDays: number }) => {
-      if (!profile || !myStore) {
-        pushToast('Approved store required', 'Open or connect your store before submitting promotions.', 'warning');
-        return;
+    async (input: { listingTitle: string; budgetKobo: number; durationDays: number }): Promise<boolean> => {
+      if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
+        pushToast('Active verified store required', 'Only approved, active stores can promote listings.', 'warning');
+        return false;
       }
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {
+          // ignore
+        }
+      }
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast('Email verification required', 'Verify your email before submitting a promotion.', 'error');
+        return false;
+      }
+
+      const cleanTitle = input.listingTitle.trim().slice(0, 120);
+      if (cleanTitle.length < 2) {
+        pushToast('Select a listing', 'Choose or enter a listing title (at least 2 characters).', 'error');
+        return false;
+      }
+
       const id = createSafeId('promo');
       const now = new Date().toISOString();
       const promo: Promotion = {
         id,
         storeId: myStore.id,
         vendorUid: profile.uid,
-        storeName: myStore.name,
-        listingTitle: input.listingTitle.trim().slice(0, 120),
-        budgetKobo: Math.max(0, Math.round(input.budgetKobo)),
+        storeName: myStore.name.trim().slice(0, 100),
+        listingTitle: cleanTitle,
+        budgetKobo: Math.max(0, Math.min(500000000, Math.round(input.budgetKobo))),
         durationDays: Math.max(1, Math.min(365, Math.round(input.durationDays))),
         status: 'pending',
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
-        await setDoc(doc(db, 'promotions', id), {
-          ...promo,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await setDoc(doc(db, 'promotions', id), {
+            id,
+            storeId: myStore.id,
+            vendorUid: firebaseUser.uid,
+            storeName: promo.storeName,
+            listingTitle: promo.listingTitle,
+            budgetKobo: promo.budgetKobo,
+            durationDays: promo.durationDays,
+            status: 'pending',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Failed to submit promotion:', err);
+          pushToast(
+            'Could not submit promotion',
+            err instanceof Error ? err.message : 'Please try again shortly.',
+            'error'
+          );
+          return false;
+        }
       }
       setPromotions((prev) => [promo, ...prev]);
       if (isDemoMode) {
@@ -3264,6 +3613,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         ]);
       }
       pushToast('Promotion submitted', 'Awaiting YardPlug admin review.', 'success');
+      return true;
     },
     [firebaseUser, isDemoMode, myStore, profile, pushToast]
   );
@@ -3296,6 +3646,237 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       pushToast('Promotion updated', `Status set to ${status}.`, 'success');
     },
     [firebaseUser, isAdminFlag, isDemoMode, profile?.uid, pushToast]
+  );
+
+  // Blue Tick Verification Payment (₦1,000)
+  const submitBlueTickPayment = useCallback(
+    async (input: {
+      paymentMethod: VerificationPaymentMethod;
+      paymentReference: string;
+      payerName?: string;
+      proofImageUrl?: string;
+    }): Promise<boolean> => {
+      if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
+        pushToast('Active store required', 'Only approved, active stores can apply for Blue Tick verification.', 'error');
+        return false;
+      }
+      if (myStore.verified) {
+        pushToast('Already verified', 'Your store already has an active Blue Tick.', 'info');
+        return false;
+      }
+      const hasPending = verificationRequests.some(
+        (r) => r.storeId === myStore.id && r.status === 'pending'
+      );
+      if (hasPending) {
+        pushToast(
+          'Payment already submitted',
+          'Your ₦1,000 verification payment is awaiting confirmation.',
+          'warning'
+        );
+        return false;
+      }
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {
+          // ignore reload errors
+        }
+      }
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast('Email verification required', 'Verify your email address before submitting payment.', 'error');
+        return false;
+      }
+
+      const cleanRef = input.paymentReference.trim().slice(0, 120);
+      if (cleanRef.length < 4) {
+        pushToast('Reference required', 'Enter a valid transfer or payment reference (min 4 characters).', 'warning');
+        return false;
+      }
+      const cleanPayerName = (input.payerName || '').trim().slice(0, 100);
+      const cleanProof = (input.proofImageUrl || '').trim();
+      if (cleanProof && !/^(https?:\/\/.+|data:image\/(jpeg|png|webp);base64,.+)$/.test(cleanProof)) {
+        pushToast('Invalid receipt image', 'Upload a JPG/PNG/WebP screenshot or valid image URL.', 'error');
+        return false;
+      }
+      if (cleanProof.length > 250000) {
+        pushToast('Receipt too large', 'Please use a smaller screenshot (under 240 KB).', 'error');
+        return false;
+      }
+
+      const id = createSafeId('vreq');
+      const now = new Date().toISOString();
+      const record: VerificationRequest = {
+        id,
+        storeId: myStore.id,
+        vendorUid: profile.uid,
+        storeName: myStore.name.trim().slice(0, 100),
+        amountKobo: BLUE_TICK_FEE_KOBO,
+        paymentMethod: input.paymentMethod,
+        paymentReference: cleanRef,
+        payerName: cleanPayerName || undefined,
+        proofImageUrl: cleanProof || undefined,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (firebaseUser && !isDemoMode) {
+        const fsPayload: Record<string, unknown> = {
+          id,
+          storeId: myStore.id,
+          vendorUid: firebaseUser.uid,
+          storeName: record.storeName,
+          amountKobo: BLUE_TICK_FEE_KOBO,
+          paymentMethod: input.paymentMethod,
+          paymentReference: cleanRef,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanPayerName) fsPayload.payerName = cleanPayerName;
+        if (cleanProof) fsPayload.proofImageUrl = cleanProof;
+
+        try {
+          await setDoc(doc(db, 'verificationRequests', id), fsPayload);
+        } catch (err) {
+          console.warn('Failed to submit Blue Tick payment:', err);
+          pushToast(
+            'Could not submit payment',
+            err instanceof Error ? err.message : 'Please check your connection and try again.',
+            'error'
+          );
+          return false;
+        }
+      }
+
+      setVerificationRequests((prev) => [record, ...prev]);
+      pushToast(
+        '₦1,000 payment submitted',
+        'Your Blue Tick verification is pending confirmation.',
+        'success'
+      );
+      return true;
+    },
+    [firebaseUser, isDemoMode, myStore, profile, pushToast, verificationRequests]
+  );
+
+  const reviewBlueTickPayment = useCallback(
+    async (requestId: string, decision: 'approved' | 'rejected', rejectionReason?: string) => {
+      if (!isAdminFlag || !firebaseUser) return;
+      const req = verificationRequests.find((r) => r.id === requestId);
+      if (!req || req.status !== 'pending') return;
+
+      const now = new Date().toISOString();
+      const cleanReason =
+        decision === 'rejected'
+          ? (rejectionReason || 'Payment could not be verified. Please double-check your reference or receipt.').trim().slice(0, 300)
+          : '';
+
+      if (!isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          const reqPatch: Record<string, unknown> = {
+            status: decision,
+            reviewedBy: firebaseUser.uid,
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (decision === 'rejected') {
+            reqPatch.rejectionReason = cleanReason;
+          } else {
+            reqPatch.rejectionReason = '';
+          }
+          batch.update(doc(db, 'verificationRequests', requestId), reqPatch);
+
+          if (decision === 'approved') {
+            batch.update(doc(db, 'stores', req.storeId), {
+              verified: true,
+              verifiedPaidAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const logId = createSafeId('log');
+          batch.set(doc(db, 'adminAuditLogs', logId), {
+            id: logId,
+            adminUid: firebaseUser.uid,
+            action:
+              decision === 'approved'
+                ? 'Confirmed ₦1,000 Blue Tick payment'
+                : 'Declined Blue Tick payment request',
+            targetPath: `verificationRequests/${requestId}`,
+            note:
+              decision === 'approved'
+                ? `${req.storeName} · Ref ${req.paymentReference}`
+                : `${req.storeName} · ${cleanReason}`,
+            createdAt: serverTimestamp(),
+          });
+
+          if (req.vendorUid) {
+            const notifId = `notif_btick_${requestId}_${decision}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+            batch.set(doc(db, 'notifications', notifId), {
+              id: notifId,
+              userId: req.vendorUid,
+              type: decision === 'approved' ? 'blue_tick_approved' : 'blue_tick_rejected',
+              category: 'updates',
+              title:
+                decision === 'approved'
+                  ? 'Blue Tick Verified Seller active!'
+                  : 'Blue Tick payment not confirmed',
+              body:
+                decision === 'approved'
+                  ? `Your ₦1,000 payment (${req.paymentReference}) was confirmed. ${req.storeName} now shows the Blue Tick across YardPlug.`
+                  : `We could not confirm payment ${req.paymentReference}: ${cleanReason}`,
+              actionUrl: '/sell',
+              sourceEventId: `blue_tick_${requestId}_${decision}`.slice(0, 160),
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          await batch.commit();
+        } catch (err) {
+          console.warn('Failed to review Blue Tick payment:', err);
+          pushToast(
+            'Could not update verification',
+            err instanceof Error ? err.message : 'Please try again.',
+            'error'
+          );
+          return;
+        }
+      }
+
+      setVerificationRequests((prev) =>
+        prev.map((r) =>
+          r.id === requestId
+            ? {
+                ...r,
+                status: decision,
+                rejectionReason: decision === 'rejected' ? cleanReason : undefined,
+                reviewedBy: firebaseUser.uid,
+                reviewedAt: now,
+                updatedAt: now,
+              }
+            : r
+        )
+      );
+
+      if (decision === 'approved') {
+        const applyVerified = (list: Store[]) =>
+          list.map((s) =>
+            s.id === req.storeId
+              ? { ...s, verified: true, verifiedPaidAt: now, updatedAt: now }
+              : s
+          );
+        publicStoresRef.current = applyVerified(publicStoresRef.current);
+        ownedStoresRef.current = applyVerified(ownedStoresRef.current);
+        setStores(applyVerified);
+        pushToast('Blue Tick activated', `${req.storeName} is now a Verified Seller.`, 'success');
+      } else {
+        pushToast('Payment declined', req.storeName, 'info');
+      }
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast, verificationRequests]
   );
 
   // Admin Campaigns
@@ -3508,7 +4089,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     removeVendorProduct,
     addVendorService,
     updateVendorService,
+    removeVendorService,
     updateStoreSettings,
+    verificationRequests,
+    submitBlueTickPayment,
+    reviewBlueTickPayment,
     reports,
     auditLogs,
     startReviewVendorApplication,

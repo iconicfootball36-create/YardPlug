@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Search, SlidersHorizontal, X } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { EmptyState } from '../../components/EmptyState';
@@ -11,8 +11,13 @@ type ExploreTab = 'products' | 'services';
 type SortKey = 'newest' | 'price_asc' | 'price_desc' | 'popular';
 
 export const ExplorePage: React.FC = () => {
-  const { products, services, categories, favorites, toggleFavorite, addToCart } = useMarketplace();
+  const { products, services, stores, categories, favorites, toggleFavorite, addToCart } = useMarketplace();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+  const verifiedStoreIds = useMemo(
+    () => new Set(stores.filter((s) => s.verified).map((s) => s.id)),
+    [stores]
+  );
 
   const initialTab = params.get('tab') === 'services' ? 'services' : 'products';
   const [tab, setTab] = useState<ExploreTab>(initialTab);
@@ -268,13 +273,27 @@ export const ExplorePage: React.FC = () => {
       </p>
 
       {resultCount === 0 ? (
-        <EmptyState
-          Icon={Search}
-          title="No matches found"
-          description="Try broadening your search term, clearing the price cap, or switching between Products and Services."
-          actionLabel="Clear all filters"
-          onAction={resetFilters}
-        />
+        !search.trim() &&
+        selectedCategory === 'all' &&
+        selectedLocation === 'all' &&
+        !maxPriceNaira &&
+        (tab === 'products' ? !products.some((p) => p.status === 'active') : !services.some((s) => s.status === 'active')) ? (
+          <EmptyState
+            Icon={Search}
+            title={`No ${tab} published yet`}
+            description={`Approved YardPlug vendors can publish ${tab} from their Seller Dashboard.`}
+            actionLabel="Start selling"
+            onAction={() => navigate('/sell')}
+          />
+        ) : (
+          <EmptyState
+            Icon={Search}
+            title="No matches found"
+            description="Try broadening your search term, clearing the price cap, or switching between Products and Services."
+            actionLabel="Clear all filters"
+            onAction={resetFilters}
+          />
+        )
       ) : tab === 'products' ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
           {filteredProducts.map((product) => (
@@ -282,6 +301,7 @@ export const ExplorePage: React.FC = () => {
               key={product.id}
               product={product}
               isFavorite={favorites.includes(product.id)}
+              isVerifiedVendor={verifiedStoreIds.has(product.storeId)}
               onToggleFavorite={toggleFavorite}
               onQuickAdd={(p) => addToCart(p, 1)}
             />
@@ -294,6 +314,7 @@ export const ExplorePage: React.FC = () => {
               key={service.id}
               service={service}
               isFavorite={favorites.includes(service.id)}
+              isVerifiedVendor={verifiedStoreIds.has(service.storeId)}
               onToggleFavorite={toggleFavorite}
             />
           ))}

@@ -95,6 +95,7 @@ export interface Store {
   location: string;
   logoUrl?: string;
   verified: boolean;
+  verifiedPaidAt?: string;
   rating: number;
   reviewCount: number;
   status: 'active' | 'suspended';
@@ -367,6 +368,27 @@ export interface Promotion {
   durationDays: number;
   status: PromotionStatus;
   rejectionReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type VerificationPaymentMethod = 'bank_transfer' | 'flutterwave_pending';
+export type VerificationRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface VerificationRequest {
+  id: string;
+  storeId: string;
+  vendorUid: string;
+  storeName: string;
+  amountKobo: number;
+  paymentMethod: VerificationPaymentMethod;
+  paymentReference: string;
+  payerName?: string;
+  proofImageUrl?: string;
+  status: VerificationRequestStatus;
+  rejectionReason?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

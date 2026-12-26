@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
-  BadgeCheck,
   BookOpen,
   CalendarClock,
   ChevronRight,
@@ -21,6 +20,7 @@ import { useMarketplace } from '../../app/MarketplaceContext';
 import { ProductCard } from '../../components/ProductCard';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { ServiceCard } from '../../components/ServiceCard';
+import { VerifiedBlueTick } from '../../components/VerificationBadge';
 import { HERO_IMAGE } from '../../data/catalogSeed';
 import { CategorySlug } from '../../types/marketplace';
 import { getGreeting } from '../../utils/format';
@@ -53,6 +53,7 @@ export const HomePage: React.FC = () => {
   const activeProducts = products.filter((p) => p.status === 'active').slice(0, 4);
   const activeServices = services.filter((s) => s.status === 'active').slice(0, 3);
   const featuredStores = stores.filter((s) => s.status === 'active').slice(0, 6);
+  const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -209,17 +210,36 @@ export const HomePage: React.FC = () => {
             <ChevronRight className="w-4 h-4" />
           </Link>
         </div>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
-          {activeProducts.map((product) => (
-            <ProductCard
-              key={product.id}
-              product={product}
-              isFavorite={favorites.includes(product.id)}
-              onToggleFavorite={toggleFavorite}
-              onQuickAdd={(p) => addToCart(p, 1)}
-            />
-          ))}
-        </div>
+        {activeProducts.length === 0 ? (
+          <div className="rounded-2xl bg-white border border-slate-200/80 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-bold text-[#172C35]">No products listed yet</p>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                Verified vendors can publish products from their Seller Dashboard.
+              </p>
+            </div>
+            <Link
+              to="/sell"
+              className="min-h-[40px] px-4 rounded-xl bg-[#2457D6] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#1B46B3] transition-colors shrink-0 self-start sm:self-auto"
+            >
+              Start selling
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
+            {activeProducts.map((product) => (
+              <ProductCard
+                key={product.id}
+                product={product}
+                isFavorite={favorites.includes(product.id)}
+                isVerifiedVendor={verifiedStoreIds.has(product.storeId)}
+                onToggleFavorite={toggleFavorite}
+                onQuickAdd={(p) => addToCart(p, 1)}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Popular Services */}
@@ -241,16 +261,35 @@ export const HomePage: React.FC = () => {
             <ChevronRight className="w-4 h-4" />
           </Link>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-          {activeServices.map((service) => (
-            <ServiceCard
-              key={service.id}
-              service={service}
-              isFavorite={favorites.includes(service.id)}
-              onToggleFavorite={toggleFavorite}
-            />
-          ))}
-        </div>
+        {activeServices.length === 0 ? (
+          <div className="rounded-2xl bg-white border border-slate-200/80 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-bold text-[#172C35]">No services listed yet</p>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                Approved local providers can publish bookable services once verified.
+              </p>
+            </div>
+            <Link
+              to="/sell"
+              className="min-h-[40px] px-4 rounded-xl bg-[#172C35] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 transition-opacity shrink-0 self-start sm:self-auto"
+            >
+              Offer a service
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+            {activeServices.map((service) => (
+              <ServiceCard
+                key={service.id}
+                service={service}
+                isFavorite={favorites.includes(service.id)}
+                isVerifiedVendor={verifiedStoreIds.has(service.storeId)}
+                onToggleFavorite={toggleFavorite}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Featured Stores */}
@@ -267,50 +306,63 @@ export const HomePage: React.FC = () => {
             <ChevronRight className="w-4 h-4" />
           </Link>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
-          {featuredStores.map((store) => {
-            const monogram = store.name
-              .split(' ')
-              .slice(0, 2)
-              .map((w) => w[0])
-              .join('')
-              .toUpperCase();
-            const bgTone =
-              store.accentTone === 'lime'
-                ? 'bg-[#B8E34A] text-[#172C35]'
-                : store.accentTone === 'charcoal'
-                  ? 'bg-[#172C35] text-white'
-                  : store.accentTone === 'slate'
-                    ? 'bg-slate-200 text-[#172C35]'
-                    : 'bg-[#2457D6] text-white';
-            return (
-              <Link
-                key={store.id}
-                to={`/explore?q=${encodeURIComponent(store.name)}`}
-                className="flex items-center gap-3.5 rounded-2xl bg-white border border-slate-200/80 p-4 hover:border-[#2457D6] transition-colors"
-              >
-                <div className={`w-12 h-12 rounded-2xl ${bgTone} font-bold text-sm flex items-center justify-center shrink-0`}>
-                  {monogram}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-sm font-bold text-[#172C35] truncate">{store.name}</p>
-                    {store.verified && (
-                      <BadgeCheck
-                        className="w-4 h-4 text-[#2457D6] shrink-0"
-                        aria-label="Verified store"
-                      />
-                    )}
+        {featuredStores.length === 0 ? (
+          <div className="rounded-2xl bg-white border border-slate-200/80 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-bold text-[#172C35]">No verified stores yet</p>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                Apply for a YardPlug vendor account to launch your store around Oye-Ekiti and FUOYE.
+              </p>
+            </div>
+            <Link
+              to="/sell"
+              className="min-h-[40px] px-4 rounded-xl border border-slate-200 text-[#172C35] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:border-[#2457D6] transition-colors shrink-0 self-start sm:self-auto"
+            >
+              Become a vendor
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+            {featuredStores.map((store) => {
+              const monogram = store.name
+                .split(' ')
+                .slice(0, 2)
+                .map((w) => w[0])
+                .join('')
+                .toUpperCase();
+              const bgTone =
+                store.accentTone === 'lime'
+                  ? 'bg-[#B8E34A] text-[#172C35]'
+                  : store.accentTone === 'charcoal'
+                    ? 'bg-[#172C35] text-white'
+                    : store.accentTone === 'slate'
+                      ? 'bg-slate-200 text-[#172C35]'
+                      : 'bg-[#2457D6] text-white';
+              return (
+                <Link
+                  key={store.id}
+                  to={`/explore?q=${encodeURIComponent(store.name)}`}
+                  className="flex items-center gap-3.5 rounded-2xl bg-white border border-slate-200/80 p-4 hover:border-[#2457D6] transition-colors"
+                >
+                  <div className={`w-12 h-12 rounded-2xl ${bgTone} font-bold text-sm flex items-center justify-center shrink-0`}>
+                    {monogram}
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5 truncate">
-                    {store.category} · <MapPin className="w-3 h-3 inline -mt-0.5 mr-0.5" />
-                    {store.location}
-                  </p>
-                </div>
-              </Link>
-            );
-          })}
-        </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-sm font-bold text-[#172C35] truncate">{store.name}</p>
+                      {store.verified && <VerifiedBlueTick size="sm" />}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
+                      {store.category} · <MapPin className="w-3 h-3 inline -mt-0.5 mr-0.5" />
+                      {store.location}
+                    </p>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Vendor CTA Banner */}

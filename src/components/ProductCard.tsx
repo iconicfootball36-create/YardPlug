@@ -4,10 +4,12 @@ import { Heart, MapPin, ShoppingBag } from 'lucide-react';
 import { Product } from '../types/marketplace';
 import { categoryLabel, formatNaira } from '../utils/format';
 import { ListingVisual } from './ListingVisual';
+import { VerifiedBlueTick } from './VerificationBadge';
 
 interface ProductCardProps {
   product: Product;
   isFavorite: boolean;
+  isVerifiedVendor?: boolean;
   onToggleFavorite: (id: string) => void;
   onQuickAdd?: (product: Product) => void;
 }
@@ -15,6 +17,7 @@ interface ProductCardProps {
 export const ProductCard: React.FC<ProductCardProps> = ({
   product,
   isFavorite,
+  isVerifiedVendor = false,
   onToggleFavorite,
   onQuickAdd,
 }) => {
@@ -45,8 +48,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       </div>
 
       <div className="flex flex-col flex-1 p-3.5 sm:p-4">
-        <p className="text-[11px] font-medium text-slate-500 truncate">
-          {categoryLabel(product.category)} · {product.vendorName}
+        <p className="text-[11px] font-medium text-slate-500 flex items-center gap-1 min-w-0">
+          <span className="truncate">
+            {categoryLabel(product.category)} · {product.vendorName}
+          </span>
+          {isVerifiedVendor && <VerifiedBlueTick size="xs" />}
         </p>
         <Link
           to={`/products/${product.id}`}

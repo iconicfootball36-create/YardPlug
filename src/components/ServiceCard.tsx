@@ -4,16 +4,19 @@ import { Heart, MapPin, Star } from 'lucide-react';
 import { Service } from '../types/marketplace';
 import { categoryLabel, formatNaira } from '../utils/format';
 import { ListingVisual } from './ListingVisual';
+import { VerifiedBlueTick } from './VerificationBadge';
 
 interface ServiceCardProps {
   service: Service;
   isFavorite: boolean;
+  isVerifiedVendor?: boolean;
   onToggleFavorite: (id: string) => void;
 }
 
 export const ServiceCard: React.FC<ServiceCardProps> = ({
   service,
   isFavorite,
+  isVerifiedVendor = false,
   onToggleFavorite,
 }) => {
   return (
@@ -43,8 +46,11 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
       </div>
 
       <div className="flex flex-col flex-1 p-3.5 sm:p-4">
-        <p className="text-[11px] font-medium text-slate-500 truncate">
-          {categoryLabel(service.category)} · {service.providerName}
+        <p className="text-[11px] font-medium text-slate-500 flex items-center gap-1 min-w-0">
+          <span className="truncate">
+            {categoryLabel(service.category)} · {service.providerName}
+          </span>
+          {isVerifiedVendor && <VerifiedBlueTick size="xs" />}
         </p>
         <Link
           to={`/services/${service.id}`}

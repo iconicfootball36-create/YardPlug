@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  BadgeCheck,
   CalendarClock,
   Clock,
   Heart,
@@ -14,6 +13,7 @@ import { useMarketplace } from '../../app/MarketplaceContext';
 import { EmptyState } from '../../components/EmptyState';
 import { ListingVisual } from '../../components/ListingVisual';
 import { ServiceCard } from '../../components/ServiceCard';
+import { VerifiedBlueTick } from '../../components/VerificationBadge';
 import { categoryLabel, formatDateUTC, formatNaira } from '../../utils/format';
 
 export const ServiceDetailsPage: React.FC = () => {
@@ -21,6 +21,7 @@ export const ServiceDetailsPage: React.FC = () => {
   const navigate = useNavigate();
   const {
     services,
+    stores,
     favorites,
     toggleFavorite,
     profile,
@@ -33,6 +34,8 @@ export const ServiceDetailsPage: React.FC = () => {
   } = useMarketplace();
 
   const service = services.find((s) => s.id === serviceId);
+  const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));
+  const isVerifiedVendor = service ? verifiedStoreIds.has(service.storeId) : false;
   const [selectedSlot, setSelectedSlot] = useState(service?.availableSlots[0] || '');
   const [customerName, setCustomerName] = useState(profile?.displayName || '');
   const [customerPhone, setCustomerPhone] = useState(profile?.phone || '');
@@ -141,13 +144,7 @@ export const ServiceDetailsPage: React.FC = () => {
                 <MapPin className="w-4 h-4 text-[#2457D6]" />
                 {service.location}
               </span>
-              <span
-                className="inline-flex items-center gap-1 text-[#2457D6]"
-                title="Required checks completed by YardPlug. Verification does not guarantee product quality or vendor performance."
-              >
-                <BadgeCheck className="w-4 h-4" />
-                Verified provider
-              </span>
+              {isVerifiedVendor && <VerifiedBlueTick showLabel size="sm" />}
             </div>
 
             <p className="text-sm text-slate-600 leading-relaxed">{service.description}</p>
@@ -349,6 +346,7 @@ export const ServiceDetailsPage: React.FC = () => {
               key={s.id}
               service={s}
               isFavorite={favorites.includes(s.id)}
+              isVerifiedVendor={verifiedStoreIds.has(s.storeId)}
               onToggleFavorite={toggleFavorite}
             />
           ))}

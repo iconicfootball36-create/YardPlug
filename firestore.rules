@@ -47,6 +47,19 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function isOptionalListingImage(data, field) {
+      return !(field in data) || (
+        data[field] is string &&
+        (
+          data[field] == '' ||
+          (
+            data[field].size() <= 250000 &&
+            data[field].matches('^(https?://.+|data:image/(jpeg|png|webp);base64,.+)$')
+          )
+        )
+      );
+    }
+
     function isNonNegativeInt(val, maxVal) {
       return val is int && val >= 0 && val <= maxVal;
     }
@@ -170,7 +183,7 @@ service cloud.firestore {
 
     function isValidStore(data, storeId) {
       return data.keys().hasAll(['id', 'ownerUid', 'name', 'category', 'location', 'verified', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'ownerUid', 'name', 'description', 'category', 'location', 'logoUrl', 'verified', 'rating', 'reviewCount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'name', 'description', 'category', 'location', 'logoUrl', 'verified', 'verifiedPaidAt', 'rating', 'reviewCount', 'status', 'createdAt', 'updatedAt']) &&
         data.id == storeId &&
         isValidId(data.ownerUid) &&
         isNonEmptyStr(data.name, 2, 100) &&
@@ -179,6 +192,7 @@ service cloud.firestore {
         isNonEmptyStr(data.location, 2, 120) &&
         isOptionalStr(data, 'logoUrl', 500) &&
         data.verified is bool &&
+        (!('verifiedPaidAt' in data) || data.verifiedPaidAt is timestamp) &&
         (!('rating' in data) || isValidRating(data.rating)) &&
         (!('reviewCount' in data) || isNonNegativeInt(data.reviewCount, 1000000)) &&
         data.status in ['active', 'suspended'] &&
@@ -210,7 +224,7 @@ service cloud.firestore {
         (!('compareAtPriceKobo' in data) || isNonNegativeInt(data.compareAtPriceKobo, 5000000000)) &&
         isNonNegativeInt(data.stock, 100000) &&
         isNonEmptyStr(data.location, 2, 120) &&
-        isOptionalStr(data, 'imageUrl', 500) &&
+        isOptionalListingImage(data, 'imageUrl') &&
         (!('gallery' in data) || (data.gallery is list && data.gallery.size() <= 8 && (data.gallery.size() == 0 || data.gallery[0] is string))) &&
         (!('rating' in data) || isValidRating(data.rating)) &&
         (!('reviewCount' in data) || isNonNegativeInt(data.reviewCount, 1000000)) &&
@@ -232,7 +246,7 @@ service cloud.firestore {
         isNonNegativeInt(data.startingPriceKobo, 5000000000) &&
         (!('durationMinutes' in data) || isNonNegativeInt(data.durationMinutes, 1440)) &&
         isNonEmptyStr(data.location, 2, 120) &&
-        isOptionalStr(data, 'imageUrl', 500) &&
+        isOptionalListingImage(data, 'imageUrl') &&
         (!('availableSlots' in data) || (data.availableSlots is list && data.availableSlots.size() <= 20 && (data.availableSlots.size() == 0 || data.availableSlots[0] is string))) &&
         (!('rating' in data) || isValidRating(data.rating)) &&
         (!('reviewCount' in data) || isNonNegativeInt(data.reviewCount, 1000000)) &&
@@ -420,6 +434,26 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidVerificationRequest(data, requestId) {
+      return data.keys().hasAll(['id', 'storeId', 'vendorUid', 'storeName', 'amountKobo', 'paymentMethod', 'paymentReference', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'storeId', 'vendorUid', 'storeName', 'amountKobo', 'paymentMethod', 'paymentReference', 'payerName', 'proofImageUrl', 'status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt']) &&
+        data.id == requestId &&
+        isValidId(data.storeId) &&
+        isValidId(data.vendorUid) &&
+        isNonEmptyStr(data.storeName, 2, 100) &&
+        data.amountKobo == 100000 &&
+        data.paymentMethod in ['bank_transfer', 'flutterwave_pending'] &&
+        isNonEmptyStr(data.paymentReference, 4, 120) &&
+        isOptionalStr(data, 'payerName', 100) &&
+        isOptionalListingImage(data, 'proofImageUrl') &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isOptionalStr(data, 'rejectionReason', 300) &&
+        isOptionalStr(data, 'reviewedBy', 128) &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidCartSnapshot(data, userId) {
       return data.keys().hasAll(['userId', 'itemsCount', 'subtotalKobo', 'status', 'updatedAt']) &&
         data.keys().hasOnly(['userId', 'storeId', 'itemsCount', 'subtotalKobo', 'status', 'updatedAt']) &&
@@ -579,7 +613,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'location', 'logoUrl', 'verified', 'status', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'location', 'logoUrl', 'verified', 'verifiedPaidAt', 'status', 'updatedAt'])) ||
           (isVerified() && existing().ownerUid == request.auth.uid && existing().status == 'active' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'location', 'logoUrl', 'updatedAt']))
         );
@@ -882,6 +916,35 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(promotionId);
+    }
+
+    match /verificationRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (existing().vendorUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().vendorUid == request.auth.uid || isAdmin());
+      allow create: if isVerified() &&
+        isValidId(requestId) &&
+        isValidVerificationRequest(incoming(), requestId) &&
+        incoming().vendorUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        !('reviewedAt' in incoming()) &&
+        !('reviewedBy' in incoming()) &&
+        !('rejectionReason' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isApprovedVendorForStore(incoming().storeId);
+      allow update: if isSignedIn() &&
+        isValidId(requestId) &&
+        isValidVerificationRequest(incoming(), requestId) &&
+        isAdmin() &&
+        existing().status == 'pending' &&
+        incoming().vendorUid == existing().vendorUid &&
+        incoming().storeId == existing().storeId &&
+        incoming().amountKobo == existing().amountKobo &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(requestId);
     }
 
     match /carts/{userId} {

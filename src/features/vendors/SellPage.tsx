@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  BadgeCheck,
   Bell,
   Building2,
   CheckCircle2,
@@ -14,6 +15,7 @@ import {
   Lock,
   MailCheck,
   MessageSquare,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
@@ -24,11 +26,14 @@ import {
   Trash2,
   UploadCloud,
   User as UserIcon,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
-import { VerificationBadge } from '../../components/VerificationBadge';
+import { ListingVisual } from '../../components/ListingVisual';
+import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
+import { initiateBackendPayment } from '../../services/payments';
 import {
   MAX_EVIDENCE_FILES,
   deleteVendorEvidence,
@@ -38,19 +43,25 @@ import {
 } from '../../services/vendorEvidence';
 import type {
   CategorySlug,
+  ListingStatus,
+  Product,
+  Service,
   VendorApplication,
   VendorEvidenceFile,
   VendorType,
+  VerificationPaymentMethod,
 } from '../../types/marketplace';
 import {
+  BLUE_TICK_FEE_KOBO,
   NIGERIA_LOCATIONS,
   createSafeId,
   formatDateUTC,
   formatNaira,
   nairaToKobo,
 } from '../../utils/format';
+import { compressListingImage } from '../../utils/imageUpload';
 
-type VendorTab = 'overview' | 'products' | 'services' | 'orders' | 'bookings' | 'promote' | 'settings';
+type VendorTab = 'overview' | 'products' | 'services' | 'orders' | 'bookings' | 'promote' | 'bluetick' | 'settings';
 
 const WIZARD_STEPS = [
   { id: 1, label: 'Contact' },
@@ -73,8 +84,11 @@ export const SellPage: React.FC = () => {
     categories,
     submitVendorApplication,
     addVendorProduct,
+    updateVendorProduct,
     removeVendorProduct,
     addVendorService,
+    updateVendorService,
+    removeVendorService,
     updateOrderStatus,
     updateBookingStatus,
     updateStoreSettings,
@@ -82,6 +96,8 @@ export const SellPage: React.FC = () => {
     unreadMessagesCount,
     promotions,
     submitPromotion,
+    verificationRequests,
+    submitBlueTickPayment,
     pushToast,
   } = useMarketplace();
   const navigate = useNavigate();
@@ -125,24 +141,32 @@ export const SellPage: React.FC = () => {
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadingFileName, setUploadingFileName] = useState<string | null>(null);
 
-  // Add Product form state
+  // Add / Edit Product form state
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [pTitle, setPTitle] = useState('');
   const [pDesc, setPDesc] = useState('');
   const [pCat, setPCat] = useState<CategorySlug>('fashion');
   const [pPrice, setPPrice] = useState('');
   const [pStock, setPStock] = useState('10');
+  const [pImageUrl, setPImageUrl] = useState('');
+  const [pStatus, setPStatus] = useState<ListingStatus>('active');
+  const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(null);
   const [publishingProduct, setPublishingProduct] = useState(false);
   const [productFormError, setProductFormError] = useState<string | null>(null);
   const [publishingService, setPublishingService] = useState(false);
   const [serviceFormError, setServiceFormError] = useState<string | null>(null);
 
-  // Add Service form state
+  // Add / Edit Service form state
+  const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [sTitle, setSTitle] = useState('');
   const [sDesc, setSDesc] = useState('');
   const [sCat, setSCat] = useState<CategorySlug>('beauty');
   const [sPrice, setSPrice] = useState('');
   const [sDuration, setSDuration] = useState('60');
   const [sSlots, setSSlots] = useState('Tomorrow · 10:00 AM, Tomorrow · 2:00 PM, Sat · 11:00 AM');
+  const [sImageUrl, setSImageUrl] = useState('');
+  const [sStatus, setSStatus] = useState<ListingStatus>('active');
+  const [confirmDeleteServiceId, setConfirmDeleteServiceId] = useState<string | null>(null);
 
   // Store settings
   const [storeDesc, setStoreDesc] = useState(myStore?.description || '');
@@ -152,6 +176,16 @@ export const SellPage: React.FC = () => {
   const [promoTitle, setPromoTitle] = useState('');
   const [promoBudget, setPromoBudget] = useState('5000');
   const [promoDays, setPromoDays] = useState('7');
+  const [submittingPromo, setSubmittingPromo] = useState(false);
+
+  // Paid Blue Tick Verification (₦1,000) state
+  const [blueTickMethod, setBlueTickMethod] = useState<VerificationPaymentMethod>('bank_transfer');
+  const [blueTickRef, setBlueTickRef] = useState('');
+  const [blueTickPayer, setBlueTickPayer] = useState(profile?.displayName || '');
+  const [blueTickProofUrl, setBlueTickProofUrl] = useState('');
+  const [blueTickError, setBlueTickError] = useState<string | null>(null);
+  const [submittingBlueTick, setSubmittingBlueTick] = useState(false);
+  const [generatingFlwRef, setGeneratingFlwRef] = useState(false);
 
   const isEmailVerified = Boolean(firebaseUser?.emailVerified || emailVerifiedLocal);
   const accountEmail = firebaseUser?.email || profile?.email || '';
@@ -1300,6 +1334,151 @@ export const SellPage: React.FC = () => {
     .filter((o) => o.status !== 'cancelled' && o.status !== 'rejected')
     .reduce((acc, o) => acc + o.totalKobo, 0);
   const pendingBookings = myBookings.filter((b) => b.status === 'requested').length;
+  const myVerificationRequests = verificationRequests.filter((r) => r.storeId === myStore.id);
+  const pendingBlueTickReq = myVerificationRequests.find((r) => r.status === 'pending') ?? null;
+  const latestRejectedBlueTick = !pendingBlueTickReq
+    ? myVerificationRequests.find((r) => r.status === 'rejected') ?? null
+    : null;
+
+  const handleBlueTickProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBlueTickError(null);
+    try {
+      const dataUrl = await compressListingImage(file);
+      setBlueTickProofUrl(dataUrl);
+    } catch (err) {
+      setBlueTickError(err instanceof Error ? err.message : 'Could not load receipt image.');
+    }
+  };
+
+  const handleGenerateFlutterwaveRef = async () => {
+    setGeneratingFlwRef(true);
+    setBlueTickError(null);
+    try {
+      const res = await initiateBackendPayment({
+        orderId: myStore.id,
+        amountKobo: BLUE_TICK_FEE_KOBO,
+        customerEmail: accountEmail || 'vendor@yardplug.ng',
+        customerName: blueTickPayer.trim() || myStore.name,
+        customerPhone: myApplication?.contactPhone || '08000000000',
+        currency: 'NGN',
+      });
+      setBlueTickRef(res.reference);
+    } finally {
+      setGeneratingFlwRef(false);
+    }
+  };
+
+  const handleSubmitBlueTick = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBlueTickError(null);
+    const cleanRef = blueTickRef.trim();
+    if (cleanRef.length < 4) {
+      setBlueTickError('Enter a payment reference (at least 4 characters).');
+      return;
+    }
+    setSubmittingBlueTick(true);
+    try {
+      const ok = await submitBlueTickPayment({
+        paymentMethod: blueTickMethod,
+        paymentReference: cleanRef,
+        payerName: blueTickPayer.trim() || undefined,
+        proofImageUrl: blueTickProofUrl.trim() || undefined,
+      });
+      if (ok) {
+        setBlueTickRef('');
+        setBlueTickProofUrl('');
+      }
+    } finally {
+      setSubmittingBlueTick(false);
+    }
+  };
+
+  const resetProductForm = () => {
+    setEditingProductId(null);
+    setPTitle('');
+    setPDesc('');
+    setPCat('fashion');
+    setPPrice('');
+    setPStock('10');
+    setPImageUrl('');
+    setPStatus('active');
+    setProductFormError(null);
+  };
+
+  const startEditProduct = (product: Product) => {
+    setEditingProductId(product.id);
+    setPTitle(product.title);
+    setPDesc(product.description);
+    setPCat(product.category);
+    setPPrice(String(Math.round(product.priceKobo / 100)));
+    setPStock(String(product.stock));
+    setPImageUrl(product.imageUrl || '');
+    setPStatus(product.status);
+    setProductFormError(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleProductImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setProductFormError(null);
+    try {
+      const dataUrl = await compressListingImage(file);
+      setPImageUrl(dataUrl);
+    } catch (err) {
+      setProductFormError(err instanceof Error ? err.message : 'Could not load image.');
+    }
+  };
+
+  const resetServiceForm = () => {
+    setEditingServiceId(null);
+    setSTitle('');
+    setSDesc('');
+    setSCat('beauty');
+    setSPrice('');
+    setSDuration('60');
+    setSSlots('Tomorrow · 10:00 AM, Tomorrow · 2:00 PM, Sat · 11:00 AM');
+    setSImageUrl('');
+    setSStatus('active');
+    setServiceFormError(null);
+  };
+
+  const startEditService = (service: Service) => {
+    setEditingServiceId(service.id);
+    setSTitle(service.title);
+    setSDesc(service.description);
+    setSCat(service.category);
+    setSPrice(String(Math.round(service.startingPriceKobo / 100)));
+    setSDuration(String(service.durationMinutes || 60));
+    setSSlots(service.availableSlots.join(', '));
+    setSImageUrl(service.imageUrl || '');
+    setSStatus(service.status);
+    setServiceFormError(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleServiceImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setServiceFormError(null);
+    try {
+      const dataUrl = await compressListingImage(file);
+      setSImageUrl(dataUrl);
+    } catch (err) {
+      setServiceFormError(err instanceof Error ? err.message : 'Could not load image.');
+    }
+  };
+
+  const handlePromoteListing = (listingTitle: string) => {
+    setPromoTitle(listingTitle);
+    setTab('promote');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1307,6 +1486,7 @@ export const SellPage: React.FC = () => {
     const title = pTitle.trim();
     const desc = pDesc.trim() || 'Quality product available for local pickup or delivery.';
     const price = Number(pPrice);
+    const cleanImg = pImageUrl.trim();
     if (title.length < 2) {
       setProductFormError('Product title must be at least 2 characters.');
       return;
@@ -1319,23 +1499,36 @@ export const SellPage: React.FC = () => {
       setProductFormError('Enter a valid price greater than ₦0.');
       return;
     }
+    if (cleanImg && !/^(https?:\/\/.+|data:image\/(jpeg|png|webp);base64,.+)$/.test(cleanImg)) {
+      setProductFormError('Image must be a valid http(s) URL or an uploaded JPG/PNG/WebP photo.');
+      return;
+    }
 
     setPublishingProduct(true);
     try {
-      const ok = await addVendorProduct({
-        title,
-        description: desc,
-        category: pCat,
-        priceKobo: nairaToKobo(price),
-        stock: Math.max(0, Math.round(Number(pStock) || 0)),
-        location: myStore.location,
-        status: 'active',
-        visualVariant: 'apparel',
-      });
+      const ok = editingProductId
+        ? await updateVendorProduct(editingProductId, {
+            title,
+            description: desc,
+            category: pCat,
+            priceKobo: nairaToKobo(price),
+            stock: Math.max(0, Math.round(Number(pStock) || 0)),
+            status: pStatus,
+            imageUrl: cleanImg,
+          })
+        : await addVendorProduct({
+            title,
+            description: desc,
+            category: pCat,
+            priceKobo: nairaToKobo(price),
+            stock: Math.max(0, Math.round(Number(pStock) || 0)),
+            location: myStore.location,
+            imageUrl: cleanImg || undefined,
+            status: 'active',
+            visualVariant: 'apparel',
+          });
       if (ok) {
-        setPTitle('');
-        setPDesc('');
-        setPPrice('');
+        resetProductForm();
       }
     } finally {
       setPublishingProduct(false);
@@ -1348,6 +1541,7 @@ export const SellPage: React.FC = () => {
     const title = sTitle.trim();
     const desc = sDesc.trim() || 'Professional local service available by appointment.';
     const price = Number(sPrice);
+    const cleanImg = sImageUrl.trim();
     if (title.length < 2) {
       setServiceFormError('Service name must be at least 2 characters.');
       return;
@@ -1360,27 +1554,43 @@ export const SellPage: React.FC = () => {
       setServiceFormError('Enter a valid starting price greater than ₦0.');
       return;
     }
+    if (cleanImg && !/^(https?:\/\/.+|data:image\/(jpeg|png|webp);base64,.+)$/.test(cleanImg)) {
+      setServiceFormError('Image must be a valid http(s) URL or an uploaded JPG/PNG/WebP photo.');
+      return;
+    }
+
+    const parsedSlots = sSlots
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
 
     setPublishingService(true);
     try {
-      const ok = await addVendorService({
-        title,
-        description: desc,
-        category: sCat,
-        startingPriceKobo: nairaToKobo(price),
-        durationMinutes: Math.max(15, Math.round(Number(sDuration) || 60)),
-        location: myStore.location,
-        availableSlots: sSlots
-          .split(',')
-          .map((x) => x.trim())
-          .filter(Boolean),
-        status: 'active',
-        visualVariant: 'braids',
-      });
+      const ok = editingServiceId
+        ? await updateVendorService(editingServiceId, {
+            title,
+            description: desc,
+            category: sCat,
+            startingPriceKobo: nairaToKobo(price),
+            durationMinutes: Math.max(15, Math.round(Number(sDuration) || 60)),
+            availableSlots: parsedSlots,
+            status: sStatus,
+            imageUrl: cleanImg,
+          })
+        : await addVendorService({
+            title,
+            description: desc,
+            category: sCat,
+            startingPriceKobo: nairaToKobo(price),
+            durationMinutes: Math.max(15, Math.round(Number(sDuration) || 60)),
+            location: myStore.location,
+            availableSlots: parsedSlots,
+            imageUrl: cleanImg || undefined,
+            status: 'active',
+            visualVariant: 'braids',
+          });
       if (ok) {
-        setSTitle('');
-        setSDesc('');
-        setSPrice('');
+        resetServiceForm();
       }
     } finally {
       setPublishingService(false);
@@ -1393,14 +1603,32 @@ export const SellPage: React.FC = () => {
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 flex-wrap">
             <p className="text-xs font-semibold text-[#2457D6]">Vendor Dashboard</p>
-            <VerificationBadge status="approved" />
+            {myStore.verified ? (
+              <VerifiedBlueTick showLabel size="sm" />
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 px-2.5 py-0.5 text-[11px] font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Approved Store
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTab('bluetick')}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#1D9BF0]/40 bg-[#1D9BF0]/10 text-[#0B66C3] px-2.5 py-0.5 text-[11px] font-bold hover:bg-[#1D9BF0]/20 transition-colors"
+                >
+                  <BadgeCheck className="w-3.5 h-3.5 text-[#1D9BF0]" />
+                  Get Blue Tick · {formatNaira(BLUE_TICK_FEE_KOBO)}
+                </button>
+              </>
+            )}
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35]">{myStore.name}</h1>
           <p className="text-xs font-medium text-slate-500">
             {myStore.location} · {myStore.category}
           </p>
           <p className="text-[11px] text-slate-400">
-            Verified means required checks were completed by YardPlug and does not guarantee product quality or vendor performance.
+            {myStore.verified
+              ? 'Blue Tick Verified Seller active across your storefront, products, and services.'
+              : `Approved stores can sell immediately. Unlock the Blue Tick Verified Seller badge for ${formatNaira(BLUE_TICK_FEE_KOBO)}.`}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -1431,6 +1659,7 @@ export const SellPage: React.FC = () => {
             ['orders', `Orders (${myOrders.length})`],
             ['bookings', `Bookings (${myBookings.length})`],
             ['promote', 'Promote'],
+            ['bluetick', myStore.verified ? 'Blue Tick ✓' : `Blue Tick · ${formatNaira(BLUE_TICK_FEE_KOBO)}`],
             ['settings', 'Settings'],
           ] as const
         ).map(([key, label]) => (
@@ -1490,9 +1719,28 @@ export const SellPage: React.FC = () => {
       {tab === 'products' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form onSubmit={handleAddProduct} className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5">
-            <h2 className="text-base font-bold text-[#172C35] inline-flex items-center gap-2">
-              <Plus className="w-4 h-4 text-[#2457D6]" /> Add product
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[#172C35] inline-flex items-center gap-2">
+                {editingProductId ? (
+                  <>
+                    <Pencil className="w-4 h-4 text-[#2457D6]" /> Edit product
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4 text-[#2457D6]" /> Add product
+                  </>
+                )}
+              </h2>
+              {editingProductId && (
+                <button
+                  type="button"
+                  onClick={resetProductForm}
+                  className="text-xs font-semibold text-slate-500 hover:text-[#172C35]"
+                >
+                  Cancel edit
+                </button>
+              )}
+            </div>
             {productFormError && (
               <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
                 {productFormError}
@@ -1535,22 +1783,98 @@ export const SellPage: React.FC = () => {
                 className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
               />
             </div>
-            <select
-              value={pCat}
-              onChange={(e) => setPCat(e.target.value as CategorySlug)}
-              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
-            >
-              {categories.filter((c) => c.slug !== 'all').map((c) => (
-                <option key={c.id} value={c.slug}>{c.name}</option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              disabled={publishingProduct}
-              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
-            >
-              {publishingProduct ? 'Publishing...' : 'Publish product'}
-            </button>
+            <div className={editingProductId ? 'grid grid-cols-2 gap-3' : ''}>
+              <select
+                value={pCat}
+                onChange={(e) => setPCat(e.target.value as CategorySlug)}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                {categories.filter((c) => c.slug !== 'all').map((c) => (
+                  <option key={c.id} value={c.slug}>{c.name}</option>
+                ))}
+              </select>
+              {editingProductId && (
+                <select
+                  value={pStatus}
+                  onChange={(e) => setPStatus(e.target.value as ListingStatus)}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                >
+                  <option value="active">Active</option>
+                  <option value="paused">Paused</option>
+                </select>
+              )}
+            </div>
+
+            {/* Product Image */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#2457D6]" />
+                  Product photo (optional)
+                </span>
+                {pImageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPImageUrl('')}
+                    className="text-[11px] font-semibold text-rose-600 hover:underline inline-flex items-center gap-0.5"
+                  >
+                    <X className="w-3 h-3" /> Remove
+                  </button>
+                )}
+              </div>
+              {pImageUrl ? (
+                <img
+                  src={pImageUrl}
+                  alt="Product preview"
+                  className="w-full h-36 object-cover rounded-xl border border-slate-200 bg-white"
+                />
+              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="min-h-[36px] px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-[#172C35] hover:bg-slate-50 cursor-pointer inline-flex items-center gap-1.5">
+                  <UploadCloud className="w-3.5 h-3.5 text-[#2457D6]" />
+                  {pImageUrl ? 'Change photo' : 'Upload photo'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleProductImageUpload(e)}
+                    className="sr-only"
+                  />
+                </label>
+                <span className="text-[11px] text-slate-500">JPG, PNG, or WebP</span>
+              </div>
+              <input
+                type="url"
+                value={pImageUrl.startsWith('data:') ? '' : pImageUrl}
+                onChange={(e) => setPImageUrl(e.target.value)}
+                placeholder="Or paste an image URL (https://...)"
+                className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white text-xs focus:border-[#2457D6] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={publishingProduct}
+                className="flex-1 min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
+              >
+                {publishingProduct
+                  ? editingProductId
+                    ? 'Saving...'
+                    : 'Publishing...'
+                  : editingProductId
+                    ? 'Save changes'
+                    : 'Publish product'}
+              </button>
+              {editingProductId && (
+                <button
+                  type="button"
+                  onClick={resetProductForm}
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
@@ -1558,21 +1882,69 @@ export const SellPage: React.FC = () => {
               <p className="p-6 text-sm text-slate-500">No products yet.</p>
             ) : (
               myProducts.map((p) => (
-                <div key={p.id} className="p-4 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#172C35] truncate">{p.title}</p>
-                    <p className="text-xs text-slate-500 tabular-nums">
-                      {formatNaira(p.priceKobo)} · {p.stock} in stock · {p.status}
-                    </p>
+                <div key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-100 shrink-0 border border-slate-200/80">
+                      <ListingVisual src={p.imageUrl} alt={p.title} variant={p.visualVariant} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#172C35] truncate">{p.title}</p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {formatNaira(p.priceKobo)} · {p.stock} in stock ·{' '}
+                        <span className={p.status === 'active' ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                          {p.status}
+                        </span>
+                      </p>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => removeVendorProduct(p.id)}
-                    aria-label="Remove product"
-                    className="p-2 text-slate-400 hover:text-red-700"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handlePromoteListing(p.title)}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#2457D6] hover:bg-blue-50 inline-flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" /> Promote
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startEditProduct(p)}
+                      aria-label={`Edit ${p.title}`}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#172C35] hover:bg-slate-50 inline-flex items-center gap-1"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> Edit
+                    </button>
+                    {confirmDeleteProductId === p.id ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const deleted = await removeVendorProduct(p.id);
+                            if (deleted && editingProductId === p.id) resetProductForm();
+                            setConfirmDeleteProductId(null);
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteProductId(null)}
+                          className="min-h-[34px] px-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteProductId(p.id)}
+                        aria-label={`Delete ${p.title}`}
+                        className="p-2 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))
             )}
@@ -1583,9 +1955,28 @@ export const SellPage: React.FC = () => {
       {tab === 'services' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form onSubmit={handleAddService} className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5">
-            <h2 className="text-base font-bold text-[#172C35] inline-flex items-center gap-2">
-              <Plus className="w-4 h-4 text-[#2457D6]" /> Add service
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[#172C35] inline-flex items-center gap-2">
+                {editingServiceId ? (
+                  <>
+                    <Pencil className="w-4 h-4 text-[#2457D6]" /> Edit service
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4 text-[#2457D6]" /> Add service
+                  </>
+                )}
+              </h2>
+              {editingServiceId && (
+                <button
+                  type="button"
+                  onClick={resetServiceForm}
+                  className="text-xs font-semibold text-slate-500 hover:text-[#172C35]"
+                >
+                  Cancel edit
+                </button>
+              )}
+            </div>
             {serviceFormError && (
               <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
                 {serviceFormError}
@@ -1627,28 +2018,104 @@ export const SellPage: React.FC = () => {
                 className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
               />
             </div>
-            <select
-              value={sCat}
-              onChange={(e) => setSCat(e.target.value as CategorySlug)}
-              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
-            >
-              {categories.filter((c) => c.slug !== 'all').map((c) => (
-                <option key={c.id} value={c.slug}>{c.name}</option>
-              ))}
-            </select>
+            <div className={editingServiceId ? 'grid grid-cols-2 gap-3' : ''}>
+              <select
+                value={sCat}
+                onChange={(e) => setSCat(e.target.value as CategorySlug)}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                {categories.filter((c) => c.slug !== 'all').map((c) => (
+                  <option key={c.id} value={c.slug}>{c.name}</option>
+                ))}
+              </select>
+              {editingServiceId && (
+                <select
+                  value={sStatus}
+                  onChange={(e) => setSStatus(e.target.value as ListingStatus)}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                >
+                  <option value="active">Active</option>
+                  <option value="paused">Paused</option>
+                </select>
+              )}
+            </div>
             <input
               value={sSlots}
               onChange={(e) => setSSlots(e.target.value)}
               placeholder="Comma-separated appointment slots"
               className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm"
             />
-            <button
-              type="submit"
-              disabled={publishingService}
-              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
-            >
-              {publishingService ? 'Publishing...' : 'Publish service'}
-            </button>
+
+            {/* Service Image */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#2457D6]" />
+                  Service photo (optional)
+                </span>
+                {sImageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setSImageUrl('')}
+                    className="text-[11px] font-semibold text-rose-600 hover:underline inline-flex items-center gap-0.5"
+                  >
+                    <X className="w-3 h-3" /> Remove
+                  </button>
+                )}
+              </div>
+              {sImageUrl ? (
+                <img
+                  src={sImageUrl}
+                  alt="Service preview"
+                  className="w-full h-36 object-cover rounded-xl border border-slate-200 bg-white"
+                />
+              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="min-h-[36px] px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-[#172C35] hover:bg-slate-50 cursor-pointer inline-flex items-center gap-1.5">
+                  <UploadCloud className="w-3.5 h-3.5 text-[#2457D6]" />
+                  {sImageUrl ? 'Change photo' : 'Upload photo'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleServiceImageUpload(e)}
+                    className="sr-only"
+                  />
+                </label>
+                <span className="text-[11px] text-slate-500">JPG, PNG, or WebP</span>
+              </div>
+              <input
+                type="url"
+                value={sImageUrl.startsWith('data:') ? '' : sImageUrl}
+                onChange={(e) => setSImageUrl(e.target.value)}
+                placeholder="Or paste an image URL (https://...)"
+                className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white text-xs focus:border-[#2457D6] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={publishingService}
+                className="flex-1 min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
+              >
+                {publishingService
+                  ? editingServiceId
+                    ? 'Saving...'
+                    : 'Publishing...'
+                  : editingServiceId
+                    ? 'Save changes'
+                    : 'Publish service'}
+              </button>
+              {editingServiceId && (
+                <button
+                  type="button"
+                  onClick={resetServiceForm}
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
@@ -1656,11 +2123,69 @@ export const SellPage: React.FC = () => {
               <p className="p-6 text-sm text-slate-500">No services listed yet.</p>
             ) : (
               myServices.map((s) => (
-                <div key={s.id} className="p-4">
-                  <p className="text-sm font-bold text-[#172C35]">{s.title}</p>
-                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    From {formatNaira(s.startingPriceKobo)} · ~{s.durationMinutes} mins · {s.availableSlots.length} slots
-                  </p>
+                <div key={s.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-100 shrink-0 border border-slate-200/80">
+                      <ListingVisual src={s.imageUrl} alt={s.title} variant={s.visualVariant} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#172C35] truncate">{s.title}</p>
+                      <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                        From {formatNaira(s.startingPriceKobo)} · ~{s.durationMinutes} mins · {s.availableSlots.length} slots ·{' '}
+                        <span className={s.status === 'active' ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                          {s.status}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handlePromoteListing(s.title)}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#2457D6] hover:bg-blue-50 inline-flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" /> Promote
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startEditService(s)}
+                      aria-label={`Edit ${s.title}`}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#172C35] hover:bg-slate-50 inline-flex items-center gap-1"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> Edit
+                    </button>
+                    {confirmDeleteServiceId === s.id ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const deleted = await removeVendorService(s.id);
+                            if (deleted && editingServiceId === s.id) resetServiceForm();
+                            setConfirmDeleteServiceId(null);
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteServiceId(null)}
+                          className="min-h-[34px] px-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteServiceId(s.id)}
+                        aria-label={`Delete ${s.title}`}
+                        className="p-2 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))
             )}
@@ -1806,12 +2331,19 @@ export const SellPage: React.FC = () => {
             onSubmit={async (e) => {
               e.preventDefault();
               if (!promoTitle.trim()) return;
-              await submitPromotion({
-                listingTitle: promoTitle.trim(),
-                budgetKobo: nairaToKobo(Math.max(500, Number(promoBudget) || 5000)),
-                durationDays: Math.max(1, Number(promoDays) || 7),
-              });
-              setPromoTitle('');
+              setSubmittingPromo(true);
+              try {
+                const ok = await submitPromotion({
+                  listingTitle: promoTitle.trim(),
+                  budgetKobo: nairaToKobo(Math.max(500, Number(promoBudget) || 5000)),
+                  durationDays: Math.max(1, Number(promoDays) || 7),
+                });
+                if (ok) {
+                  setPromoTitle('');
+                }
+              } finally {
+                setSubmittingPromo(false);
+              }
             }}
             className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5"
           >
@@ -1819,15 +2351,48 @@ export const SellPage: React.FC = () => {
               <Sparkles className="w-4 h-4 text-[#2457D6]" /> YardPlug Promote
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Submit a product or service campaign for review. You will be alerted when approved, rejected (with reason), active, or ended.
+              Pick one of your products or services (or enter a custom title) to submit a promotion campaign for admin review.
             </p>
+            {(myProducts.length > 0 || myServices.length > 0) && (
+              <div>
+                <label htmlFor="promo-select" className="block text-xs font-medium text-slate-600 mb-1">
+                  Choose product or service
+                </label>
+                <select
+                  id="promo-select"
+                  value={
+                    myProducts.some((p) => p.title === promoTitle) || myServices.some((s) => s.title === promoTitle)
+                      ? promoTitle
+                      : ''
+                  }
+                  onChange={(e) => {
+                    if (e.target.value) setPromoTitle(e.target.value);
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                >
+                  <option value="">-- Select from your listings --</option>
+                  {myProducts.map((p) => (
+                    <option key={`promo-p-${p.id}`} value={p.title}>
+                      Product: {p.title} ({formatNaira(p.priceKobo)})
+                    </option>
+                  ))}
+                  {myServices.map((s) => (
+                    <option key={`promo-s-${s.id}`} value={s.title}>
+                      Service: {s.title} ({formatNaira(s.startingPriceKobo)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div>
               <label htmlFor="promo-title" className="block text-xs font-medium text-slate-600 mb-1">
-                Listing to promote
+                Listing title to promote
               </label>
               <input
                 id="promo-title"
                 required
+                minLength={2}
+                maxLength={120}
                 value={promoTitle}
                 onChange={(e) => setPromoTitle(e.target.value)}
                 placeholder="e.g., Heavyweight Hoodie"
@@ -1867,9 +2432,10 @@ export const SellPage: React.FC = () => {
             </div>
             <button
               type="submit"
-              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3]"
+              disabled={submittingPromo}
+              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
             >
-              Submit campaign
+              {submittingPromo ? 'Submitting...' : 'Submit campaign'}
             </button>
           </form>
 
@@ -1897,6 +2463,261 @@ export const SellPage: React.FC = () => {
                 </div>
               ))
             )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'bluetick' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {myStore.verified ? (
+            <div className="lg:col-span-7 bg-white border border-[#1D9BF0]/30 rounded-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <VerifiedBlueTick showLabel size="md" />
+                {myStore.verifiedPaidAt && (
+                  <span className="text-xs text-slate-500">
+                    Activated {formatDateUTC(myStore.verifiedPaidAt)}
+                  </span>
+                )}
+              </div>
+              <h2 className="text-xl font-extrabold text-[#172C35]">
+                {myStore.name} is a Blue Tick Verified Seller
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Your store now displays the official Blue Tick across Featured Stores, product and service cards, and all listing detail pages so buyers know your business is verified on YardPlug.
+              </p>
+            </div>
+          ) : pendingBlueTickReq ? (
+            <div className="lg:col-span-7 bg-white border border-amber-200 rounded-2xl p-6 space-y-4">
+              <div className="flex items-center gap-2 text-amber-800">
+                <Clock className="w-5 h-5" />
+                <span className="text-xs font-bold uppercase tracking-wider">Payment pending confirmation</span>
+              </div>
+              <h2 className="text-xl font-extrabold text-[#172C35]">
+                {formatNaira(pendingBlueTickReq.amountKobo)} Blue Tick payment submitted
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                An admin will verify your payment reference and activate your Blue Tick Verified Seller badge automatically.
+              </p>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs space-y-1.5">
+                <p>
+                  <span className="text-slate-500">Method:</span>{' '}
+                  <span className="font-semibold text-[#172C35]">
+                    {pendingBlueTickReq.paymentMethod === 'bank_transfer' ? 'Bank transfer' : 'Flutterwave / Card'}
+                  </span>
+                </p>
+                <p>
+                  <span className="text-slate-500">Reference:</span>{' '}
+                  <span className="font-mono font-semibold text-[#172C35]">{pendingBlueTickReq.paymentReference}</span>
+                </p>
+                {pendingBlueTickReq.payerName && (
+                  <p>
+                    <span className="text-slate-500">Payer name:</span>{' '}
+                    <span className="font-semibold text-[#172C35]">{pendingBlueTickReq.payerName}</span>
+                  </p>
+                )}
+                <p>
+                  <span className="text-slate-500">Submitted:</span>{' '}
+                  <span className="font-semibold text-[#172C35]">{formatDateUTC(pendingBlueTickReq.createdAt)}</span>
+                </p>
+              </div>
+              {pendingBlueTickReq.proofImageUrl && (
+                <div>
+                  <p className="text-xs font-medium text-slate-600 mb-1.5">Uploaded receipt</p>
+                  <img
+                    src={pendingBlueTickReq.proofImageUrl}
+                    alt="Payment receipt"
+                    className="h-36 w-auto rounded-xl border border-slate-200 object-cover"
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            <form
+              onSubmit={handleSubmitBlueTick}
+              className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <BadgeCheck className="w-5 h-5 text-[#1D9BF0]" />
+                    <h2 className="text-lg font-extrabold text-[#172C35]">
+                      Blue Tick Verified Seller
+                    </h2>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                    Stand out to campus &amp; local buyers with the official Blue Tick beside your store name on listings and search results.
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#1D9BF0]/10 border border-[#1D9BF0]/30 px-3.5 py-2 text-right shrink-0">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#0B66C3]">One-time fee</p>
+                  <p className="text-lg font-extrabold text-[#172C35] tabular-nums">
+                    {formatNaira(BLUE_TICK_FEE_KOBO)}
+                  </p>
+                </div>
+              </div>
+
+              {latestRejectedBlueTick && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 space-y-0.5">
+                  <p className="font-bold">Previous payment not confirmed</p>
+                  <p>{latestRejectedBlueTick.rejectionReason || 'Please submit a valid payment reference or receipt.'}</p>
+                </div>
+              )}
+
+              {blueTickError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800">
+                  {blueTickError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-slate-600">Payment method</span>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setBlueTickMethod('bank_transfer')}
+                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                      blueTickMethod === 'bank_transfer'
+                        ? 'bg-[#172C35] text-white border-[#172C35]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Bank Transfer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBlueTickMethod('flutterwave_pending')}
+                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                      blueTickMethod === 'flutterwave_pending'
+                        ? 'bg-[#172C35] text-white border-[#172C35]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Flutterwave / Card
+                  </button>
+                </div>
+              </div>
+
+              {blueTickMethod === 'bank_transfer' ? (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 space-y-1">
+                  <p className="font-bold text-[#172C35]">Transfer {formatNaira(BLUE_TICK_FEE_KOBO)} for Blue Tick verification</p>
+                  <p>
+                    Send {formatNaira(BLUE_TICK_FEE_KOBO)} to the YardPlug merchant account using your store name ({myStore.name}) as narration, then enter your transfer reference and optional receipt screenshot below.
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 space-y-2">
+                  <p>
+                    Generate a payment reference for {formatNaira(BLUE_TICK_FEE_KOBO)} below. Your Blue Tick activates as soon as the payment is confirmed.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateFlutterwaveRef()}
+                    disabled={generatingFlwRef}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#2457D6] text-white text-xs font-semibold hover:bg-[#1B46B3] disabled:opacity-60"
+                  >
+                    {generatingFlwRef ? 'Generating…' : 'Generate Flutterwave reference'}
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="bt-payer" className="block text-xs font-medium text-slate-600 mb-1">
+                    Payer / account name (optional)
+                  </label>
+                  <input
+                    id="bt-payer"
+                    maxLength={100}
+                    value={blueTickPayer}
+                    onChange={(e) => setBlueTickPayer(e.target.value)}
+                    placeholder="e.g., Seyi Adeyemi"
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bt-ref" className="block text-xs font-medium text-slate-600 mb-1">
+                    Payment / transfer reference
+                  </label>
+                  <input
+                    id="bt-ref"
+                    required
+                    minLength={4}
+                    maxLength={120}
+                    value={blueTickRef}
+                    onChange={(e) => setBlueTickRef(e.target.value)}
+                    placeholder="e.g., TRF-9048271 or YP-FLW-..."
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-slate-600">
+                  Payment receipt screenshot (optional)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 cursor-pointer">
+                    <ImageIcon className="w-3.5 h-3.5 text-[#2457D6]" />
+                    {blueTickProofUrl ? 'Replace receipt' : 'Upload receipt'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="sr-only"
+                      onChange={handleBlueTickProofUpload}
+                    />
+                  </label>
+                  {blueTickProofUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setBlueTickProofUrl('')}
+                      className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                    >
+                      Remove receipt
+                    </button>
+                  )}
+                </div>
+                {blueTickProofUrl && (
+                  <img
+                    src={blueTickProofUrl}
+                    alt="Receipt preview"
+                    className="h-28 w-auto rounded-xl border border-slate-200 object-cover"
+                  />
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingBlueTick}
+                className="w-full min-h-[46px] rounded-xl bg-[#1D9BF0] text-white text-sm font-bold hover:bg-[#1786D3] disabled:opacity-60 inline-flex items-center justify-center gap-2"
+              >
+                <BadgeCheck className="w-4 h-4" />
+                {submittingBlueTick
+                  ? 'Submitting payment…'
+                  : `Submit ${formatNaira(BLUE_TICK_FEE_KOBO)} verification payment`}
+              </button>
+            </form>
+          )}
+
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+            <h3 className="text-sm font-bold text-[#172C35]">What Verified Sellers get</h3>
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-sm font-bold text-[#172C35] truncate">{myStore.name}</span>
+              <VerifiedBlueTick showLabel size="sm" />
+            </div>
+            <ul className="space-y-2.5 text-xs text-slate-600">
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#1D9BF0] shrink-0 mt-0.5" />
+                <span>Blue Tick icon beside your store name on every product &amp; service card.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#1D9BF0] shrink-0 mt-0.5" />
+                <span>Verified Seller badge shown on your Featured Store card and listing details pages.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#1D9BF0] shrink-0 mt-0.5" />
+                <span>Server-locked verification: only confirmed {formatNaira(BLUE_TICK_FEE_KOBO)} payments activate the badge.</span>
+              </li>
+            </ul>
           </div>
         </div>
       )}

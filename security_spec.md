@@ -9,6 +9,7 @@
 6. All IDs match `^[a-zA-Z0-9_\-]+$` with length <= 128. All strings have explicit `.size()` limits.
 7. All timestamps (`createdAt`, `updatedAt`) match `request.time`.
 8. Terminal states (`completed`, `cancelled`, `rejected`, `resolved`) are locked against non-admin updates.
+9. Blue Tick verification fee is strictly `100000` kobo (₦1,000) and sellers cannot self-assign `stores.verified: true` without admin/backend confirmation.
 
 ## 2. Adversarial "Dirty Dozen" Payloads (Expected: PERMISSION_DENIED)
 1. **Self-Admin Spoof**: Creating `/admins/{uid}` directly from client.
@@ -23,3 +24,4 @@
 10. **Cross-Vendor Order Hijack**: Vendor B updating an order belonging to Vendor A.
 11. **Terminal Order Reopen**: Buyer or Vendor mutating an order whose status is already `'completed'`.
 12. **Unverified Admin Email Spoof**: Request where `token.email` matches bootstrapped admin but `token.email_verified == false`.
+13. **Self-Blue-Tick Spoof**: Store owner updating `/stores/{storeId}` with `{ verified: true }` or submitting `/verificationRequests/{id}` with `amountKobo != 100000` or `status: 'approved'`.

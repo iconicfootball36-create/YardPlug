@@ -106,6 +106,7 @@
         "location": { "type": "string", "maxLength": 120 },
         "logoUrl": { "type": "string", "maxLength": 500 },
         "verified": { "type": "boolean" },
+        "verifiedPaidAt": { "type": "string", "format": "date-time" },
         "rating": { "type": "number" },
         "reviewCount": { "type": "number" },
         "status": { "type": "string", "enum": ["active", "suspended"] },
@@ -143,7 +144,7 @@
         "compareAtPriceKobo": { "type": "integer" },
         "stock": { "type": "integer" },
         "location": { "type": "string", "maxLength": 120 },
-        "imageUrl": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 250000 },
         "gallery": { "type": "array" },
         "rating": { "type": "number" },
         "reviewCount": { "type": "number" },
@@ -168,7 +169,7 @@
         "startingPriceKobo": { "type": "integer" },
         "durationMinutes": { "type": "integer" },
         "location": { "type": "string", "maxLength": 120 },
-        "imageUrl": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 250000 },
         "availableSlots": { "type": "array" },
         "rating": { "type": "number" },
         "reviewCount": { "type": "number" },
@@ -461,6 +462,29 @@
       },
       "required": ["id", "storeId", "vendorUid", "storeName", "listingTitle", "budgetKobo", "durationDays", "status", "createdAt", "updatedAt"]
     },
+    "VerificationRequest": {
+      "title": "VerificationRequest",
+      "description": "Paid ₦1,000 Blue Tick seller verification payment submission",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "vendorUid": { "type": "string", "maxLength": 128 },
+        "storeName": { "type": "string", "maxLength": 100 },
+        "amountKobo": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["bank_transfer", "flutterwave_pending"] },
+        "paymentReference": { "type": "string", "minLength": 4, "maxLength": 120 },
+        "payerName": { "type": "string", "maxLength": 100 },
+        "proofImageUrl": { "type": "string", "maxLength": 250000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "vendorUid", "storeName", "amountKobo", "paymentMethod", "paymentReference", "status", "createdAt", "updatedAt"]
+    },
     "CartSnapshot": {
       "title": "CartSnapshot",
       "description": "Authenticated user active cart activity snapshot for abandoned cart reminders",
@@ -531,6 +555,7 @@
     "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Buyer-seller conversations" },
     "/conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Real-time messages inside a conversation" },
     "/promotions/{promotionId}": { "schema": { "$ref": "#/entities/Promotion" }, "description": "YardPlug Promote seller campaigns" },
+    "/verificationRequests/{requestId}": { "schema": { "$ref": "#/entities/VerificationRequest" }, "description": "Paid ₦1,000 Blue Tick seller verification requests" },
     "/carts/{userId}": { "schema": { "$ref": "#/entities/CartSnapshot" }, "description": "Active cart snapshot for abandoned cart reminders" },
     "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "User complaints and moderation reports" },
     "/adminAuditLogs/{logId}": { "schema": { "$ref": "#/entities/AdminAuditLog" }, "description": "Immutable admin audit trail" }

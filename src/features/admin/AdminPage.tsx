@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
+  BadgeCheck,
   Ban,
   CheckCircle2,
   ExternalLink,
@@ -21,7 +22,7 @@ import {
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
-import { VerificationBadge } from '../../components/VerificationBadge';
+import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
 import { db } from '../../lib/firebase';
 import { formatFileSize, getProtectedEvidenceUrl } from '../../services/vendorEvidence';
 import {
@@ -36,9 +37,9 @@ import {
   VendorApplicationStatus,
   VendorInternalNote,
 } from '../../types/marketplace';
-import { NIGERIA_LOCATIONS, formatDateUTC, formatNaira } from '../../utils/format';
+import { BLUE_TICK_FEE_KOBO, NIGERIA_LOCATIONS, formatDateUTC, formatNaira } from '../../utils/format';
 
-type AdminTab = 'analytics' | 'vendors' | 'promotions' | 'campaigns' | 'listings' | 'reports' | 'logs';
+type AdminTab = 'analytics' | 'vendors' | 'bluetick' | 'promotions' | 'campaigns' | 'listings' | 'reports' | 'logs';
 type DateFilter = 'all' | 'today' | '7d' | '30d';
 
 export const AdminPage: React.FC = () => {
@@ -50,6 +51,8 @@ export const AdminPage: React.FC = () => {
     vendorApplications,
     auditLogs,
     promotions,
+    verificationRequests,
+    reviewBlueTickPayment,
     campaigns,
     deliveryLogs,
     notificationJobs,
@@ -77,6 +80,7 @@ export const AdminPage: React.FC = () => {
   const [campActionUrl, setCampActionUrl] = useState('/explore');
   const [campScheduledAt, setCampScheduledAt] = useState('');
   const [rejectNote, setRejectNote] = useState('');
+  const [blueTickDeclineNote, setBlueTickDeclineNote] = useState('');
 
   // Vendor applications filters & inspection modal
   const [appSearch, setAppSearch] = useState('');
@@ -361,6 +365,7 @@ export const AdminPage: React.FC = () => {
   }
 
   const actionableCount = appCounts.pending + appCounts.under_review;
+  const pendingBlueTickCount = verificationRequests.filter((r) => r.status === 'pending').length;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6 pb-12">
@@ -374,6 +379,7 @@ export const AdminPage: React.FC = () => {
           [
             ['analytics', 'Analytics'],
             ['vendors', `Applications (${actionableCount})`],
+            ['bluetick', `Blue Tick (${pendingBlueTickCount})`],
             ['promotions', `Promotions (${promotions.filter((p) => p.status === 'pending').length})`],
             ['campaigns', 'Campaigns'],
             ['listings', 'Listings'],
@@ -564,6 +570,124 @@ export const AdminPage: React.FC = () => {
                   </div>
                 </div>
               ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'bluetick' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div className="flex-1">
+              <label htmlFor="bt-decline-note" className="block text-xs font-medium text-slate-600 mb-1">
+                Optional decline note (shown to seller if payment cannot be verified)
+              </label>
+              <input
+                id="bt-decline-note"
+                value={blueTickDeclineNote}
+                onChange={(e) => setBlueTickDeclineNote(e.target.value)}
+                placeholder="e.g., Transfer reference not found — please recheck and upload receipt"
+                className="w-full min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+            <div className="text-xs text-slate-500 shrink-0">
+              Fee: <span className="font-bold text-[#172C35] tabular-nums">{formatNaira(BLUE_TICK_FEE_KOBO)}</span>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
+            {verificationRequests.length === 0 ? (
+              <p className="p-6 text-sm text-slate-500">
+                No {formatNaira(BLUE_TICK_FEE_KOBO)} Blue Tick verification payment requests yet.
+              </p>
+            ) : (
+              [...verificationRequests]
+                .sort((a, b) => {
+                  if (a.status === 'pending' && b.status !== 'pending') return -1;
+                  if (a.status !== 'pending' && b.status === 'pending') return 1;
+                  return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+                })
+                .map((req) => (
+                  <div key={req.id} className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-[#172C35]">{req.storeName}</p>
+                        {req.status === 'approved' ? (
+                          <VerifiedBlueTick showLabel size="xs" />
+                        ) : (
+                          <span
+                            className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border capitalize ${
+                              req.status === 'pending'
+                                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                : 'border-rose-200 bg-rose-50 text-rose-800'
+                            }`}
+                          >
+                            {req.status}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 tabular-nums">
+                        {formatNaira(req.amountKobo)} ·{' '}
+                        {req.paymentMethod === 'bank_transfer' ? 'Bank Transfer' : 'Flutterwave / Card'} · Ref:{' '}
+                        <span className="font-mono font-semibold text-[#172C35]">{req.paymentReference}</span>
+                        {req.payerName ? ` · Payer: ${req.payerName}` : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Submitted {formatDateUTC(req.createdAt)}
+                        {req.reviewedAt ? ` · Reviewed ${formatDateUTC(req.reviewedAt)}` : ''}
+                      </p>
+                      {req.rejectionReason && (
+                        <p className="text-xs text-rose-700">Decline note: {req.rejectionReason}</p>
+                      )}
+                      {req.proofImageUrl && (
+                        <div className="pt-1">
+                          <img
+                            src={req.proofImageUrl}
+                            alt={`Receipt for ${req.storeName}`}
+                            className="h-24 w-auto rounded-xl border border-slate-200 object-cover"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {req.status === 'pending' && (
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() =>
+                            void runDecision(`bt_approve_${req.id}`, () =>
+                              reviewBlueTickPayment(req.id, 'approved')
+                            )
+                          }
+                          className="min-h-[38px] px-4 rounded-xl bg-[#1D9BF0] text-white text-xs font-bold hover:bg-[#1786D3] disabled:opacity-60 inline-flex items-center gap-1.5"
+                        >
+                          <BadgeCheck className="w-4 h-4" />
+                          {busyAction === `bt_approve_${req.id}`
+                            ? 'Confirming…'
+                            : `Confirm ${formatNaira(BLUE_TICK_FEE_KOBO)} & Grant Blue Tick`}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() =>
+                            void runDecision(`bt_reject_${req.id}`, async () => {
+                              await reviewBlueTickPayment(
+                                req.id,
+                                'rejected',
+                                blueTickDeclineNote.trim() || undefined
+                              );
+                              setBlueTickDeclineNote('');
+                            })
+                          }
+                          className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+                        >
+                          {busyAction === `bt_reject_${req.id}` ? 'Declining…' : 'Decline'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
             )}
           </div>
         </div>

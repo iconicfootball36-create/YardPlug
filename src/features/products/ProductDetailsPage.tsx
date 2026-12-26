@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  BadgeCheck,
   Flag,
   Heart,
   MapPin,
@@ -16,6 +15,7 @@ import { useMarketplace } from '../../app/MarketplaceContext';
 import { EmptyState } from '../../components/EmptyState';
 import { ListingVisual } from '../../components/ListingVisual';
 import { ProductCard } from '../../components/ProductCard';
+import { VerifiedBlueTick } from '../../components/VerificationBadge';
 import { categoryLabel, formatDateUTC, formatNaira } from '../../utils/format';
 
 export const ProductDetailsPage: React.FC = () => {
@@ -23,6 +23,7 @@ export const ProductDetailsPage: React.FC = () => {
   const navigate = useNavigate();
   const {
     products,
+    stores,
     favorites,
     toggleFavorite,
     addToCart,
@@ -36,6 +37,8 @@ export const ProductDetailsPage: React.FC = () => {
   } = useMarketplace();
 
   const product = products.find((p) => p.id === productId);
+  const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));
+  const isVerifiedVendor = product ? verifiedStoreIds.has(product.storeId) : false;
   const [qty, setQty] = useState(1);
   const [activeImg, setActiveImg] = useState(0);
   const [reviewRating, setReviewRating] = useState(5);
@@ -189,7 +192,7 @@ export const ProductDetailsPage: React.FC = () => {
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-bold text-[#172C35] inline-flex items-center gap-1">
                     <span className="truncate">{product.vendorName}</span>
-                    <BadgeCheck className="w-4 h-4 text-[#2457D6] shrink-0" />
+                    {isVerifiedVendor && <VerifiedBlueTick size="sm" />}
                   </p>
                   <p className="text-xs text-slate-500 inline-flex items-center gap-1">
                     <MapPin className="w-3 h-3" />
@@ -362,6 +365,7 @@ export const ProductDetailsPage: React.FC = () => {
               key={p.id}
               product={p}
               isFavorite={favorites.includes(p.id)}
+              isVerifiedVendor={verifiedStoreIds.has(p.storeId)}
               onToggleFavorite={toggleFavorite}
               onQuickAdd={(item) => addToCart(item, 1)}
             />

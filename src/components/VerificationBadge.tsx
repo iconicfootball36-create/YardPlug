@@ -108,3 +108,41 @@ export function VerificationBadge({
 export function getStatusLabel(status: VendorApplicationStatus): string {
   return (BADGE_META[status] || BADGE_META.pending).label;
 }
+
+export interface VerifiedBlueTickProps {
+  showLabel?: boolean;
+  size?: 'xs' | 'sm' | 'md';
+  className?: string;
+}
+
+export function VerifiedBlueTick({
+  showLabel = false,
+  size = 'sm',
+  className,
+}: VerifiedBlueTickProps) {
+  const iconSize = size === 'xs' ? 'w-3.5 h-3.5' : size === 'md' ? 'w-4.5 h-4.5' : 'w-4 h-4';
+  if (!showLabel) {
+    return (
+      <span
+        className={joinClasses('inline-flex items-center shrink-0', className)}
+        title="Verified seller on YardPlug"
+        aria-label="Verified seller"
+      >
+        <BadgeCheck className={joinClasses(iconSize, 'text-[#1D9BF0]')} />
+      </span>
+    );
+  }
+  return (
+    <span
+      title="Verified seller on YardPlug (Blue Tick active)"
+      className={joinClasses(
+        'inline-flex items-center gap-1 rounded-full border border-[#1D9BF0]/30 bg-[#1D9BF0]/10 text-[#0B66C3] font-semibold whitespace-nowrap',
+        size === 'xs' ? 'px-2 py-0.5 text-[10px]' : size === 'md' ? 'px-3 py-1 text-xs' : 'px-2.5 py-0.5 text-[11px]',
+        className
+      )}
+    >
+      <BadgeCheck className={joinClasses(iconSize, 'text-[#1D9BF0] shrink-0')} />
+      Verified Seller
+    </span>
+  );
+}
