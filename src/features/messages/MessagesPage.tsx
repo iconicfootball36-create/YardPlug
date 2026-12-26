@@ -3,6 +3,7 @@ import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestor
 import { ArrowLeft, MessageSquare, Send } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMarketplace } from '../../app/MarketplaceContext';
+import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { db } from '../../lib/firebase';
 import { ChatMessage } from '../../types/marketplace';
 import { formatRelativeTime, toIsoString } from '../../utils/time';
@@ -11,6 +12,7 @@ export const MessagesPage: React.FC = () => {
   const { conversationId } = useParams<{ conversationId?: string }>();
   const navigate = useNavigate();
   const {
+    authReady,
     profile,
     firebaseUser,
     isDemoMode,
@@ -71,6 +73,10 @@ export const MessagesPage: React.FC = () => {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
+
+  if (!authReady) {
+    return <AuthCheckingState />;
+  }
 
   if (!profile) {
     return (

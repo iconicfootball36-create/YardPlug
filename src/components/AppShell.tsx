@@ -20,6 +20,7 @@ import { YardPlugLogo } from './YardPlugLogo';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
+    authReady,
     profile,
     isDemoMode,
     location,
@@ -136,13 +137,20 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 </span>
               )}
             </Link>
-            <Link
-              to={profile ? '/profile' : '/auth'}
-              aria-label={profile ? 'Open profile' : 'Sign in'}
-              className="w-10 h-10 rounded-full border border-slate-200 bg-slate-50 flex items-center justify-center text-xs font-bold text-[#172C35] hover:border-[#2457D6] transition-colors shrink-0"
-            >
-              {profile ? initials || <User className="w-4 h-4" /> : <User className="w-4 h-4" />}
-            </Link>
+            {!authReady ? (
+              <span
+                aria-label="Checking session"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-slate-100 animate-pulse shrink-0"
+              />
+            ) : (
+              <Link
+                to={profile ? '/profile' : '/auth'}
+                aria-label={profile ? 'Open profile' : 'Sign in'}
+                className="w-10 h-10 rounded-full border border-slate-200 bg-slate-50 flex items-center justify-center text-xs font-bold text-[#172C35] hover:border-[#2457D6] transition-colors shrink-0"
+              >
+                {profile ? initials || <User className="w-4 h-4" /> : <User className="w-4 h-4" />}
+              </Link>
+            )}
           </div>
         </div>
       </header>

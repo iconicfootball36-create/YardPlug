@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { useMarketplace } from '../../app/MarketplaceContext';
+import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { VerificationBadge } from '../../components/VerificationBadge';
 import { db } from '../../lib/firebase';
 import { formatFileSize, getProtectedEvidenceUrl } from '../../services/vendorEvidence';
@@ -42,6 +43,7 @@ type DateFilter = 'all' | 'today' | '7d' | '30d';
 
 export const AdminPage: React.FC = () => {
   const {
+    authReady,
     firebaseUser,
     isDemoMode,
     isAdmin,
@@ -330,6 +332,10 @@ export const AdminPage: React.FC = () => {
       setBusyAction(null);
     }
   };
+
+  if (!authReady) {
+    return <AuthCheckingState label="Checking admin session…" />;
+  }
 
   if (!isAdmin) {
     return (

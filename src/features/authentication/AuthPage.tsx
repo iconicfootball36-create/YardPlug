@@ -2,12 +2,14 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MailCheck } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
+import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { YardPlugLogo } from '../../components/YardPlugLogo';
 
 type AuthMode = 'login' | 'register' | 'forgot';
 
 export const AuthPage: React.FC = () => {
   const {
+    authReady,
     firebaseUser,
     signInWithGoogle,
     signInWithEmail,
@@ -55,6 +57,10 @@ export const AuthPage: React.FC = () => {
       setBusy(false);
     }
   };
+
+  if (!authReady) {
+    return <AuthCheckingState />;
+  }
 
   return (
     <div className="max-w-md mx-auto px-4 pt-6 sm:pt-12 space-y-6">

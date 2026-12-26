@@ -15,6 +15,7 @@ import {
   User,
 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
+import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { ProductCard } from '../../components/ProductCard';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { ServiceCard } from '../../components/ServiceCard';
@@ -23,6 +24,7 @@ import { NotificationSettingsSection } from '../notifications/NotificationSettin
 
 export const ProfilePage: React.FC = () => {
   const {
+    authReady,
     profile,
     isAdmin,
     isDemoMode,
@@ -42,6 +44,10 @@ export const ProfilePage: React.FC = () => {
   const [name, setName] = useState(profile?.displayName || '');
   const [phone, setPhone] = useState(profile?.phone || '');
   const [loc, setLoc] = useState(profile?.location || 'Oye-Ekiti');
+
+  if (!authReady) {
+    return <AuthCheckingState />;
+  }
 
   if (!profile) {
     return (

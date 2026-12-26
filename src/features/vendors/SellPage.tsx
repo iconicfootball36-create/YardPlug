@@ -27,6 +27,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
+import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { VerificationBadge } from '../../components/VerificationBadge';
 import {
   MAX_EVIDENCE_FILES,
@@ -60,6 +61,7 @@ const WIZARD_STEPS = [
 
 export const SellPage: React.FC = () => {
   const {
+    authReady,
     firebaseUser,
     profile,
     myApplication,
@@ -254,14 +256,13 @@ export const SellPage: React.FC = () => {
         setEvidenceFiles((prev) => [...prev, uploaded]);
         pushToast('File uploaded', file.name, 'success');
       } catch (err) {
-        console.warn('Evidence upload failed:', err);
-        pushToast(
-          'Upload failed',
+        const msg =
           err instanceof Error
             ? err.message
-            : 'Firebase Storage may not be enabled or rules need deploying.',
-          'error'
-        );
+            : 'Firebase Storage may not be enabled or rules need deploying.';
+        console.warn('Evidence upload failed:', err);
+        setFormError(msg);
+        pushToast('Upload failed', msg, 'error');
       } finally {
         setUploadProgress(null);
         setUploadingFileName(null);
@@ -379,6 +380,11 @@ export const SellPage: React.FC = () => {
       setSubmitting(false);
     }
   };
+
+  // 0. Wait for Firebase Auth session restoration on refresh
+  if (!authReady) {
+    return <AuthCheckingState />;
+  }
 
   // 1. Unauthenticated view
   if (!profile) {

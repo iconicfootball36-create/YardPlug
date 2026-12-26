@@ -43,6 +43,29 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export function getFriendlyStorageError(err: unknown): string {
+  const anyErr = err as { code?: string; message?: string; customData?: { serverResponse?: string } };
+  const code = anyErr?.code || '';
+  const serverResponse = anyErr?.customData?.serverResponse || '';
+
+  if (code === 'storage/bucket-not-found' || serverResponse.includes('404') || serverResponse.includes('does not exist')) {
+    return 'Firebase Storage is not enabled yet for this project. You can submit your application without files, or enable Storage in Firebase Console.';
+  }
+  if (code === 'storage/unauthorized' || serverResponse.includes('403')) {
+    return 'Upload blocked by Storage permissions. Make sure storage.rules is deployed and you are signed in.';
+  }
+  if (code === 'storage/quota-exceeded') {
+    return 'Firebase Storage quota has been reached. Try again later or continue without files.';
+  }
+  if (code === 'storage/retry-limit-exceeded') {
+    return 'Upload timed out. Check your connection and try a smaller file.';
+  }
+  if (code === 'storage/unknown') {
+    return 'Firebase Storage could not accept this upload. Confirm Storage is enabled in Firebase Console (and CORS/rules are configured), or continue without files since portfolio uploads are optional.';
+  }
+  return anyErr?.message || 'Upload failed. You can continue and submit your application without files.';
+}
+
 export async function uploadVendorEvidence(params: {
   userId: string;
   applicationId: string;
@@ -77,7 +100,14 @@ export async function uploadVendorEvidence(params: {
           : 0;
         params.onProgress?.(percent);
       },
-      (err) => reject(err),
+      (err) => {
+        console.error('Firebase Storage upload error:', {
+          code: err.code,
+          message: err.message,
+          serverResponse: err.customData?.serverResponse,
+        });
+        reject(new Error(getFriendlyStorageError(err)));
+      },
       () => resolve()
     );
   });
@@ -95,7 +125,11 @@ export async function getProtectedEvidenceUrl(storagePath: string): Promise<stri
   if (!storagePath.startsWith('vendor-evidence/')) {
     throw new Error('Invalid evidence path.');
   }
-  return getDownloadURL(ref(storage, storagePath));
+  try {
+    return await getDownloadURL(ref(storage, storagePath));
+  } catch (err) {
+    throw new Error(getFriendlyStorageError(err));
+  }
 }
 
 export async function deleteVendorEvidence(storagePath: string): Promise<void> {
