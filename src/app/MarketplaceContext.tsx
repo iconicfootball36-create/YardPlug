@@ -295,10 +295,10 @@ interface MarketplaceContextValue {
     kycNote?: string;
     asDraft?: boolean;
   }) => Promise<VendorApplication | null>;
-  addVendorProduct: (input: Omit<Product, 'id' | 'storeId' | 'ownerUid' | 'vendorName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  addVendorProduct: (input: Omit<Product, 'id' | 'storeId' | 'ownerUid' | 'vendorName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<boolean>;
   updateVendorProduct: (productId: string, patch: Partial<Product>) => Promise<void>;
   removeVendorProduct: (productId: string) => Promise<void>;
-  addVendorService: (input: Omit<Service, 'id' | 'storeId' | 'ownerUid' | 'providerName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  addVendorService: (input: Omit<Service, 'id' | 'storeId' | 'ownerUid' | 'providerName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<boolean>;
   updateVendorService: (serviceId: string, patch: Partial<Service>) => Promise<void>;
   updateStoreSettings: (patch: Partial<Store>) => Promise<void>;
 
@@ -1875,37 +1875,111 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const addVendorProduct = useCallback(
     async (
       input: Omit<Product, 'id' | 'storeId' | 'ownerUid' | 'vendorName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>
-    ) => {
+    ): Promise<boolean> => {
       if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
         pushToast('Active verified store required', 'Only approved, active stores can publish listings.', 'error');
-        return;
+        return false;
       }
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {
+          // ignore reload errors
+        }
+      }
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast('Email verification required', 'Verify your email address before publishing products.', 'error');
+        return false;
+      }
+
+      const cleanTitle = input.title.trim().slice(0, 120);
+      const cleanDesc = input.description.trim().slice(0, 1200);
+      const cleanVendorName = myStore.name.trim().slice(0, 100);
+      const cleanLocation = (input.location || myStore.location || 'Oye-Ekiti').trim().slice(0, 120);
+      const cleanCategory = (input.category && input.category !== 'all' ? input.category : 'fashion').slice(0, 60);
+      const priceKobo = Math.max(0, Math.round(Number(input.priceKobo) || 0));
+      const stock = Math.min(100000, Math.max(0, Math.round(Number(input.stock) || 0)));
+
+      if (cleanTitle.length < 2) {
+        pushToast('Product title too short', 'Enter at least 2 characters for the product title.', 'error');
+        return false;
+      }
+      if (cleanDesc.length < 5) {
+        pushToast('Description too short', 'Enter at least 5 characters describing your product.', 'error');
+        return false;
+      }
+      if (priceKobo <= 0) {
+        pushToast('Invalid price', 'Enter a valid product price greater than ₦0.', 'error');
+        return false;
+      }
+
       const id = createSafeId('prod');
       const now = new Date().toISOString();
+      const { visualVariant, compareAtPriceKobo, imageUrl, gallery, ...rest } = input;
       const product: Product = {
-        ...input,
+        ...rest,
         id,
         storeId: myStore.id,
         ownerUid: profile.uid,
-        vendorName: myStore.name,
+        vendorName: cleanVendorName,
+        title: cleanTitle,
+        description: cleanDesc,
+        category: cleanCategory as Product['category'],
+        priceKobo,
+        stock,
+        location: cleanLocation,
         rating: 5,
         reviewCount: 0,
+        status: input.status || 'active',
+        ...(visualVariant ? { visualVariant } : {}),
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+
+      if (firebaseUser && !isDemoMode) {
+        const firestoreDoc: Record<string, unknown> = {
+          id,
+          storeId: myStore.id,
+          ownerUid: firebaseUser.uid,
+          vendorName: cleanVendorName,
+          title: cleanTitle,
+          description: cleanDesc,
+          category: cleanCategory,
+          priceKobo,
+          stock,
+          location: cleanLocation,
+          rating: 5,
+          reviewCount: 0,
+          status: input.status || 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (typeof compareAtPriceKobo === 'number' && Number.isFinite(compareAtPriceKobo) && compareAtPriceKobo >= 0) {
+          firestoreDoc.compareAtPriceKobo = Math.round(compareAtPriceKobo);
+        }
+        if (imageUrl && imageUrl.trim()) {
+          firestoreDoc.imageUrl = imageUrl.trim().slice(0, 500);
+        }
+        if (Array.isArray(gallery) && gallery.length > 0) {
+          firestoreDoc.gallery = gallery.filter((g) => typeof g === 'string' && g.trim()).slice(0, 8);
+        }
+
         try {
-          await setDoc(doc(db, 'products', id), {
-            ...product,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          await setDoc(doc(db, 'products', id), firestoreDoc);
         } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `products/${id}`);
+          console.warn('Failed to publish product:', err);
+          pushToast(
+            'Could not publish product',
+            err instanceof Error ? err.message : 'Please check your details and try again.',
+            'error'
+          );
+          return false;
         }
       }
+
       setProducts((prev) => [product, ...prev]);
       pushToast('Product listed', product.title, 'success');
+      return true;
     },
     [firebaseUser, isDemoMode, myStore, profile, pushToast]
   );
@@ -1932,46 +2006,129 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const removeVendorProduct = useCallback(
     async (productId: string) => {
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await deleteDoc(doc(db, 'products', productId));
+        } catch (err) {
+          console.warn('Failed to delete product from Firestore:', err);
+          pushToast('Could not remove product', 'Please try again shortly.', 'error');
+          return;
+        }
+      }
       setProducts((prev) => prev.filter((p) => p.id !== productId));
       pushToast('Product removed', undefined, 'info');
     },
-    [pushToast]
+    [firebaseUser, isDemoMode, pushToast]
   );
 
   const addVendorService = useCallback(
     async (
       input: Omit<Service, 'id' | 'storeId' | 'ownerUid' | 'providerName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>
-    ) => {
+    ): Promise<boolean> => {
       if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
         pushToast('Active verified store required', 'Only approved, active stores can publish services.', 'error');
-        return;
+        return false;
       }
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {
+          // ignore reload errors
+        }
+      }
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast('Email verification required', 'Verify your email address before publishing services.', 'error');
+        return false;
+      }
+
+      const cleanTitle = input.title.trim().slice(0, 120);
+      const cleanDesc = input.description.trim().slice(0, 1200);
+      const cleanProviderName = myStore.name.trim().slice(0, 100);
+      const cleanLocation = (input.location || myStore.location || 'Oye-Ekiti').trim().slice(0, 120);
+      const cleanCategory = (input.category && input.category !== 'all' ? input.category : 'beauty').slice(0, 60);
+      const startingPriceKobo = Math.max(0, Math.round(Number(input.startingPriceKobo) || 0));
+      const durationMinutes = Math.min(1440, Math.max(15, Math.round(Number(input.durationMinutes) || 60)));
+      const cleanSlots = (input.availableSlots || [])
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 20);
+
+      if (cleanTitle.length < 2) {
+        pushToast('Service name too short', 'Enter at least 2 characters for the service name.', 'error');
+        return false;
+      }
+      if (cleanDesc.length < 5) {
+        pushToast('Description too short', 'Enter at least 5 characters describing your service.', 'error');
+        return false;
+      }
+      if (startingPriceKobo <= 0) {
+        pushToast('Invalid price', 'Enter a valid starting price greater than ₦0.', 'error');
+        return false;
+      }
+
       const id = createSafeId('srv');
       const now = new Date().toISOString();
+      const { visualVariant, imageUrl, ...rest } = input;
       const service: Service = {
-        ...input,
+        ...rest,
         id,
         storeId: myStore.id,
         ownerUid: profile.uid,
-        providerName: myStore.name,
+        providerName: cleanProviderName,
+        title: cleanTitle,
+        description: cleanDesc,
+        category: cleanCategory as Service['category'],
+        startingPriceKobo,
+        durationMinutes,
+        location: cleanLocation,
+        availableSlots: cleanSlots,
         rating: 5,
         reviewCount: 0,
+        status: input.status || 'active',
+        ...(visualVariant ? { visualVariant } : {}),
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+
+      if (firebaseUser && !isDemoMode) {
+        const firestoreDoc: Record<string, unknown> = {
+          id,
+          storeId: myStore.id,
+          ownerUid: firebaseUser.uid,
+          providerName: cleanProviderName,
+          title: cleanTitle,
+          description: cleanDesc,
+          category: cleanCategory,
+          startingPriceKobo,
+          durationMinutes,
+          location: cleanLocation,
+          availableSlots: cleanSlots,
+          rating: 5,
+          reviewCount: 0,
+          status: input.status || 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (imageUrl && imageUrl.trim()) {
+          firestoreDoc.imageUrl = imageUrl.trim().slice(0, 500);
+        }
+
         try {
-          await setDoc(doc(db, 'services', id), {
-            ...service,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          await setDoc(doc(db, 'services', id), firestoreDoc);
         } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `services/${id}`);
+          console.warn('Failed to publish service:', err);
+          pushToast(
+            'Could not publish service',
+            err instanceof Error ? err.message : 'Please check your details and try again.',
+            'error'
+          );
+          return false;
         }
       }
+
       setServices((prev) => [service, ...prev]);
       pushToast('Service listed', service.title, 'success');
+      return true;
     },
     [firebaseUser, isDemoMode, myStore, profile, pushToast]
   );

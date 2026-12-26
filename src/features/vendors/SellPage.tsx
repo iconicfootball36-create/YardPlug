@@ -131,6 +131,10 @@ export const SellPage: React.FC = () => {
   const [pCat, setPCat] = useState<CategorySlug>('fashion');
   const [pPrice, setPPrice] = useState('');
   const [pStock, setPStock] = useState('10');
+  const [publishingProduct, setPublishingProduct] = useState(false);
+  const [productFormError, setProductFormError] = useState<string | null>(null);
+  const [publishingService, setPublishingService] = useState(false);
+  const [serviceFormError, setServiceFormError] = useState<string | null>(null);
 
   // Add Service form state
   const [sTitle, setSTitle] = useState('');
@@ -1299,42 +1303,88 @@ export const SellPage: React.FC = () => {
 
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pTitle.trim() || !pPrice) return;
-    await addVendorProduct({
-      title: pTitle.trim(),
-      description: pDesc.trim() || 'Quality product available for local pickup or delivery.',
-      category: pCat,
-      priceKobo: nairaToKobo(Number(pPrice)),
-      stock: Math.max(0, Number(pStock) || 0),
-      location: myStore.location,
-      status: 'active',
-      visualVariant: 'apparel',
-    });
-    setPTitle('');
-    setPDesc('');
-    setPPrice('');
+    setProductFormError(null);
+    const title = pTitle.trim();
+    const desc = pDesc.trim() || 'Quality product available for local pickup or delivery.';
+    const price = Number(pPrice);
+    if (title.length < 2) {
+      setProductFormError('Product title must be at least 2 characters.');
+      return;
+    }
+    if (desc.length < 5) {
+      setProductFormError('Description must be at least 5 characters.');
+      return;
+    }
+    if (!Number.isFinite(price) || price <= 0) {
+      setProductFormError('Enter a valid price greater than ₦0.');
+      return;
+    }
+
+    setPublishingProduct(true);
+    try {
+      const ok = await addVendorProduct({
+        title,
+        description: desc,
+        category: pCat,
+        priceKobo: nairaToKobo(price),
+        stock: Math.max(0, Math.round(Number(pStock) || 0)),
+        location: myStore.location,
+        status: 'active',
+        visualVariant: 'apparel',
+      });
+      if (ok) {
+        setPTitle('');
+        setPDesc('');
+        setPPrice('');
+      }
+    } finally {
+      setPublishingProduct(false);
+    }
   };
 
   const handleAddService = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sTitle.trim() || !sPrice) return;
-    await addVendorService({
-      title: sTitle.trim(),
-      description: sDesc.trim() || 'Professional local service available by appointment.',
-      category: sCat,
-      startingPriceKobo: nairaToKobo(Number(sPrice)),
-      durationMinutes: Math.max(15, Number(sDuration) || 60),
-      location: myStore.location,
-      availableSlots: sSlots
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean),
-      status: 'active',
-      visualVariant: 'braids',
-    });
-    setSTitle('');
-    setSDesc('');
-    setSPrice('');
+    setServiceFormError(null);
+    const title = sTitle.trim();
+    const desc = sDesc.trim() || 'Professional local service available by appointment.';
+    const price = Number(sPrice);
+    if (title.length < 2) {
+      setServiceFormError('Service name must be at least 2 characters.');
+      return;
+    }
+    if (desc.length < 5) {
+      setServiceFormError('Service description must be at least 5 characters.');
+      return;
+    }
+    if (!Number.isFinite(price) || price <= 0) {
+      setServiceFormError('Enter a valid starting price greater than ₦0.');
+      return;
+    }
+
+    setPublishingService(true);
+    try {
+      const ok = await addVendorService({
+        title,
+        description: desc,
+        category: sCat,
+        startingPriceKobo: nairaToKobo(price),
+        durationMinutes: Math.max(15, Math.round(Number(sDuration) || 60)),
+        location: myStore.location,
+        availableSlots: sSlots
+          .split(',')
+          .map((x) => x.trim())
+          .filter(Boolean),
+        status: 'active',
+        visualVariant: 'braids',
+      });
+      if (ok) {
+        setSTitle('');
+        setSDesc('');
+        setSPrice('');
+      }
+    } finally {
+      setPublishingService(false);
+    }
   };
 
   return (
@@ -1443,8 +1493,15 @@ export const SellPage: React.FC = () => {
             <h2 className="text-base font-bold text-[#172C35] inline-flex items-center gap-2">
               <Plus className="w-4 h-4 text-[#2457D6]" /> Add product
             </h2>
+            {productFormError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                {productFormError}
+              </div>
+            )}
             <input
               required
+              minLength={2}
+              maxLength={120}
               value={pTitle}
               onChange={(e) => setPTitle(e.target.value)}
               placeholder="Product title"
@@ -1452,16 +1509,17 @@ export const SellPage: React.FC = () => {
             />
             <textarea
               rows={2}
+              maxLength={1200}
               value={pDesc}
               onChange={(e) => setPDesc(e.target.value)}
-              placeholder="Short description"
+              placeholder="Short description (min 5 chars if provided)"
               className="w-full p-3 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
             />
             <div className="grid grid-cols-2 gap-3">
               <input
                 required
                 type="number"
-                min={100}
+                min={1}
                 value={pPrice}
                 onChange={(e) => setPPrice(e.target.value)}
                 placeholder="Price (₦)"
@@ -1482,15 +1540,16 @@ export const SellPage: React.FC = () => {
               onChange={(e) => setPCat(e.target.value as CategorySlug)}
               className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
             >
-              {categories.map((c) => (
+              {categories.filter((c) => c.slug !== 'all').map((c) => (
                 <option key={c.id} value={c.slug}>{c.name}</option>
               ))}
             </select>
             <button
               type="submit"
-              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3]"
+              disabled={publishingProduct}
+              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
             >
-              Publish product
+              {publishingProduct ? 'Publishing...' : 'Publish product'}
             </button>
           </form>
 
@@ -1527,8 +1586,15 @@ export const SellPage: React.FC = () => {
             <h2 className="text-base font-bold text-[#172C35] inline-flex items-center gap-2">
               <Plus className="w-4 h-4 text-[#2457D6]" /> Add service
             </h2>
+            {serviceFormError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                {serviceFormError}
+              </div>
+            )}
             <input
               required
+              minLength={2}
+              maxLength={120}
               value={sTitle}
               onChange={(e) => setSTitle(e.target.value)}
               placeholder="Service name"
@@ -1536,16 +1602,17 @@ export const SellPage: React.FC = () => {
             />
             <textarea
               rows={2}
+              maxLength={1200}
               value={sDesc}
               onChange={(e) => setSDesc(e.target.value)}
-              placeholder="Service description"
+              placeholder="Service description (min 5 chars if provided)"
               className="w-full p-3 rounded-xl border border-slate-200 text-sm"
             />
             <div className="grid grid-cols-2 gap-3">
               <input
                 required
                 type="number"
-                min={100}
+                min={1}
                 value={sPrice}
                 onChange={(e) => setSPrice(e.target.value)}
                 placeholder="Starting price (₦)"
@@ -1565,7 +1632,7 @@ export const SellPage: React.FC = () => {
               onChange={(e) => setSCat(e.target.value as CategorySlug)}
               className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
             >
-              {categories.map((c) => (
+              {categories.filter((c) => c.slug !== 'all').map((c) => (
                 <option key={c.id} value={c.slug}>{c.name}</option>
               ))}
             </select>
@@ -1577,9 +1644,10 @@ export const SellPage: React.FC = () => {
             />
             <button
               type="submit"
-              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3]"
+              disabled={publishingService}
+              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
             >
-              Publish service
+              {publishingService ? 'Publishing...' : 'Publish service'}
             </button>
           </form>
 
