@@ -98,7 +98,7 @@ export const ProfilePage: React.FC = () => {
             <h1 className="text-xl font-extrabold text-[#172C35] truncate">
               {profile.displayName}
             </h1>
-            <p className="text-sm text-slate-600 truncate">{profile.email}</p>
+            <p className="text-sm text-slate-600 truncate">{profile.email || profile.phone}</p>
             <p className="text-xs font-medium text-[#2457D6] mt-0.5">
               {isDemoMode ? 'Demo Preview · ' : ''}
               {profile.vendorStatus === 'approved'
@@ -368,7 +368,7 @@ export const ProfilePage: React.FC = () => {
             <strong className="text-[#172C35]">support@yardplug.ng</strong>.
           </p>
           <p>
-            Firebase authentication and Firestore security rules are configured for this app. To enable live email/password accounts alongside Google sign-in, activate the Email/Password provider in Firebase Authentication console.
+            You can sign in to YardPlug using Google, Email/Password, or Phone number (SMS code). All accounts sync securely with Firestore.
           </p>
           <div className="pt-2">
             <button

@@ -1,11 +1,14 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ConfirmationResult,
+  RecaptchaVerifier,
   User,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signOut,
   updateProfile,
@@ -90,6 +93,102 @@ const LOC_KEY = 'yardplug_location_v1';
 const FAV_KEY = 'yardplug_favorites_v1';
 const PREF_KEY = 'yardplug_notif_prefs_v1';
 const INTEREST_KEY = 'yardplug_interests_v1';
+const DISMISSED_NOTIF_KEY = 'yardplug_dismissed_notifs_v1';
+const READ_NOTIF_KEY = 'yardplug_read_notifs_v1';
+
+function readIdList(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeIdList(key: string, ids: Set<string>): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(Array.from(ids).slice(-200)));
+  } catch {
+    // ignore storage quota or privacy mode errors
+  }
+}
+
+function isLocalNotificationId(id: string): boolean {
+  return id === 'notif_welcome' || id.startsWith('notif_welcome') || id.startsWith('notif_demo_');
+}
+
+function buildWelcomeNotification(readIds: Set<string>): AppNotification {
+  return {
+    id: 'notif_welcome',
+    userId: 'guest',
+    type: 'welcome',
+    category: 'updates',
+    title: 'Welcome to YardPlug',
+    body: 'Browse verified products and local services across Oye-Ekiti and FUOYE.',
+    actionUrl: '/explore',
+    read: readIds.has('notif_welcome'),
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function isVerifiedUser(user: User | null): boolean {
+  return Boolean(user && (user.emailVerified || (user.phoneNumber && user.phoneNumber.length >= 7)));
+}
+
+function normalizePhoneNumber(raw: string): string {
+  const cleaned = raw.replace(/[\s\-().]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('+')) return cleaned;
+  if (cleaned.startsWith('00')) return `+${cleaned.slice(2)}`;
+  // Default Nigerian local numbers (e.g., 08031234567 -> +2348031234567)
+  if (cleaned.startsWith('0') && cleaned.length === 11) {
+    return `+234${cleaned.slice(1)}`;
+  }
+  if (cleaned.startsWith('234') && cleaned.length === 13) {
+    return `+${cleaned}`;
+  }
+  return cleaned;
+}
+
+function getFriendlyAuthError(err: unknown, fallback: string): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password. Please try again or reset your password.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/email-already-in-use':
+      return 'An account already exists with this email. Sign in instead.';
+    case 'auth/weak-password':
+      return 'Please choose a password with at least 6 characters.';
+    case 'auth/invalid-phone-number':
+      return 'Enter a valid phone number (for example, 0803 123 4567 or +2348031234567).';
+    case 'auth/invalid-verification-code':
+      return 'That verification code is incorrect. Please check the SMS and try again.';
+    case 'auth/code-expired':
+      return 'That verification code expired. Tap Resend code to get a new one.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a few minutes before trying again.';
+    case 'auth/captcha-check-failed':
+      return 'Security verification failed. Refresh the page and try again.';
+    case 'auth/unauthorized-domain':
+      return 'Add this domain to Firebase Authentication → Settings → Authorized domains.';
+    case 'auth/billing-not-enabled':
+      return 'SMS sign-in requires Firebase Blaze billing (or a test phone number in Firebase Console).';
+    case 'auth/quota-exceeded':
+      return 'Daily SMS quota exceeded. Please try again later or use Google or Email sign-in.';
+    case 'auth/operation-not-allowed':
+      return 'This sign-in method is not enabled in Firebase Authentication.';
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in window was closed before finishing.';
+    default:
+      return fallback;
+  }
+}
 
 interface PendingCartConflict {
   product: Product;
@@ -109,6 +208,9 @@ interface MarketplaceContextValue {
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   resendVerification: () => Promise<void>;
+  sendPhoneCode: (phoneNumber: string) => Promise<string>;
+  verifyPhoneCode: (code: string) => Promise<void>;
+  clearPhoneVerification: () => void;
   logout: () => Promise<void>;
   enableDemoMode: (role: 'buyer' | 'vendor' | 'admin') => void;
   updateUserProfile: (patch: { displayName: string; phone?: string; location?: string }) => Promise<void>;
@@ -283,19 +385,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [orders, setOrders] = useState<Order[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [vendorApplications, setVendorApplications] = useState<VendorApplication[]>([]);
-  const [notifications, setNotifications] = useState<AppNotification[]>([
-    {
-      id: 'notif_welcome',
-      userId: 'guest',
-      type: 'welcome',
-      category: 'updates',
-      title: 'Welcome to YardPlug',
-      body: 'Browse verified products and local services across Oye-Ekiti and FUOYE.',
-      actionUrl: '/explore',
-      read: false,
-      createdAt: new Date().toISOString(),
-    },
-  ]);
+  const dismissedNotifIdsRef = useRef<Set<string>>(new Set(readIdList(DISMISSED_NOTIF_KEY)));
+  const readNotifIdsRef = useRef<Set<string>>(new Set(readIdList(READ_NOTIF_KEY)));
+  const firestoreNotifIdsRef = useRef<Set<string>>(new Set());
+  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+  const recaptchaWidgetIdRef = useRef<number | null>(null);
+  const recaptchaNeedsResetRef = useRef<boolean>(false);
+  const confirmationResultRef = useRef<ConfirmationResult | null>(null);
+
+  const [notifications, setNotifications] = useState<AppNotification[]>(() => {
+    const dismissed = new Set(readIdList(DISMISSED_NOTIF_KEY));
+    if (dismissed.has('notif_welcome')) return [];
+    const readIds = new Set(readIdList(READ_NOTIF_KEY));
+    return [buildWelcomeNotification(readIds)];
+  });
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [notificationsError, setNotificationsError] = useState<string | null>(null);
   const [notificationsLimit, setNotificationsLimit] = useState(25);
@@ -454,7 +557,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             uid: user.uid,
             displayName: String(data.displayName || user.displayName || 'YardPlug User'),
             email: String(data.email || user.email || ''),
-            phone: data.phone ? String(data.phone) : undefined,
+            phone: data.phone ? String(data.phone) : user.phoneNumber || undefined,
             location: data.location ? String(data.location) : 'Oye-Ekiti',
             avatarUrl: data.avatarUrl ? String(data.avatarUrl) : user.photoURL || undefined,
             vendorStatus: (data.vendorStatus as UserProfile['vendorStatus']) || 'none',
@@ -468,9 +571,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             setFavorites(loadedProfile.favoriteIds);
           }
         } else {
-          const newProfile = {
+          const defaultPhone = user.phoneNumber || '';
+          const defaultDisplayName =
+            user.displayName || user.email?.split('@')[0] || defaultPhone || 'YardPlug Buyer';
+          const newProfile: Record<string, unknown> = {
             uid: user.uid,
-            displayName: user.displayName || user.email?.split('@')[0] || 'YardPlug Buyer',
+            displayName: defaultDisplayName,
             email: user.email || '',
             location: 'Oye-Ekiti',
             vendorStatus: 'none' as const,
@@ -478,11 +584,15 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
+          if (defaultPhone) {
+            newProfile.phone = defaultPhone.slice(0, 32);
+          }
           await setDoc(userRef, newProfile);
           setProfile({
             uid: user.uid,
-            displayName: newProfile.displayName,
-            email: newProfile.email,
+            displayName: defaultDisplayName,
+            email: user.email || '',
+            phone: defaultPhone || undefined,
             location: 'Oye-Ekiti',
             vendorStatus: 'none',
             favoriteIds: [],
@@ -567,36 +677,70 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
     void loadStaticScoped();
 
-    // Real-time Notifications listener with pagination
-    const unsubNotifs = onSnapshot(
+    // Real-time Notifications listener with pagination (+ fallback if composite index isn't deployed yet)
+    let cancelled = false;
+    let fallbackAttached = false;
+    let activeUnsubNotifs: () => void = () => {};
+
+    const applyNotificationSnap = (
+      snap: { docs: Array<{ id: string; data: () => unknown }> },
+      sortClientSide: boolean
+    ) => {
+      const list: AppNotification[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          userId: String(data.userId || uid),
+          type: data.type ? String(data.type) : undefined,
+          category: data.category as NotificationCategory | undefined,
+          title: String(data.title || 'Update'),
+          body: String(data.body || ''),
+          actionUrl: data.actionUrl ? String(data.actionUrl) : undefined,
+          sourceEventId: data.sourceEventId ? String(data.sourceEventId) : undefined,
+          read: Boolean(data.read),
+          createdAt: toIsoString(data.createdAt),
+          expiresAt: data.expiresAt ? toIsoString(data.expiresAt) : undefined,
+        };
+      });
+      if (sortClientSide) {
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      }
+      firestoreNotifIdsRef.current = new Set(list.map((n) => n.id));
+      setNotifications(list);
+      setHasMoreNotifications(snap.docs.length >= notificationsLimit);
+      setNotificationsError(null);
+      setNotificationsLoading(false);
+    };
+
+    const attachFallbackNotifListener = () => {
+      if (cancelled || fallbackAttached) return;
+      fallbackAttached = true;
+      activeUnsubNotifs = onSnapshot(
+        query(collection(db, 'notifications'), where('userId', '==', uid), limit(notificationsLimit)),
+        (snap) => applyNotificationSnap(snap, true),
+        (err) => {
+          console.warn('Notifications fallback listener error:', err);
+          setNotificationsError('Could not sync live notifications right now. Showing local view.');
+          setNotificationsLoading(false);
+        }
+      );
+    };
+
+    activeUnsubNotifs = onSnapshot(
       query(
         collection(db, 'notifications'),
         where('userId', '==', uid),
         orderBy('createdAt', 'desc'),
         limit(notificationsLimit)
       ),
-      (snap) => {
-        const list: AppNotification[] = snap.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            id: d.id,
-            userId: String(data.userId || uid),
-            type: data.type ? String(data.type) : undefined,
-            category: data.category as NotificationCategory | undefined,
-            title: String(data.title || 'Update'),
-            body: String(data.body || ''),
-            actionUrl: data.actionUrl ? String(data.actionUrl) : undefined,
-            sourceEventId: data.sourceEventId ? String(data.sourceEventId) : undefined,
-            read: Boolean(data.read),
-            createdAt: toIsoString(data.createdAt),
-            expiresAt: data.expiresAt ? toIsoString(data.expiresAt) : undefined,
-          };
-        });
-        setNotifications(list);
-        setHasMoreNotifications(snap.docs.length >= notificationsLimit);
-        setNotificationsLoading(false);
-      },
+      (snap) => applyNotificationSnap(snap, false),
       (err) => {
+        const code = (err as { code?: string })?.code;
+        if (code === 'failed-precondition') {
+          console.warn('Notifications composite index missing, falling back to client-side sort:', err);
+          attachFallbackNotifListener();
+          return;
+        }
         console.warn('Notifications listener error:', err);
         setNotificationsError('Could not sync live notifications right now. Showing local view.');
         setNotificationsLoading(false);
@@ -777,7 +921,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
 
     return () => {
-      unsubNotifs();
+      cancelled = true;
+      activeUnsubNotifs();
       unsubTokens();
       unsubBuyerConvs();
       unsubVendorConvs();
@@ -827,12 +972,40 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, []);
 
   // Auth actions
+  const resetRecaptchaWidget = useCallback(() => {
+    const widgetId = recaptchaWidgetIdRef.current;
+    const grecaptcha = (
+      window as unknown as { grecaptcha?: { reset?: (id?: number) => void } }
+    ).grecaptcha;
+    if (widgetId !== null && typeof grecaptcha?.reset === 'function') {
+      try {
+        grecaptcha.reset(widgetId);
+      } catch {
+        // ignore if widget is not currently resettable
+      }
+    }
+  }, []);
+
+  const clearPhoneVerification = useCallback(() => {
+    confirmationResultRef.current = null;
+    // Defer resetting the reCAPTCHA widget until the next SMS request so
+    // Google's async recaptcha__en.js callbacks never hit a nulled DOM node.
+    if (recaptchaVerifierRef.current) {
+      recaptchaNeedsResetRef.current = true;
+    }
+  }, []);
+
   const signInWithGoogle = useCallback(async () => {
     try {
       await signInWithPopup(auth, googleProvider);
       pushToast('Signed in with Google', 'Your YardPlug account is connected.', 'success');
     } catch (err) {
-      pushToast('Google sign-in failed', err instanceof Error ? err.message : 'Try again.', 'error');
+      pushToast(
+        'Google sign-in failed',
+        getFriendlyAuthError(err, err instanceof Error ? err.message : 'Try again.'),
+        'error'
+      );
+      throw err;
     }
   }, [pushToast]);
 
@@ -844,7 +1017,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       } catch (err) {
         pushToast(
           'Sign-in failed',
-          'Check your email and password, or use Google sign-in if email login is not yet enabled in Firebase Console.',
+          getFriendlyAuthError(err, 'Check your email and password and try again.'),
           'error'
         );
         throw err;
@@ -861,13 +1034,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         await sendEmailVerification(cred.user);
         pushToast(
           'Account created',
-          'Verification email sent. Please verify your email before posting orders or vendor applications.',
+          'Verification email sent. Please verify your email before placing orders or applying as a vendor.',
           'success'
         );
       } catch (err) {
         pushToast(
           'Registration failed',
-          'Use Google sign-in or enable Email/Password authentication in Firebase Console.',
+          getFriendlyAuthError(err, 'Could not create your account. Please try again.'),
           'error'
         );
         throw err;
@@ -882,7 +1055,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         await sendPasswordResetEmail(auth, email);
         pushToast('Reset link sent', `Check ${email} for instructions.`, 'success');
       } catch (err) {
-        pushToast('Could not send reset email', err instanceof Error ? err.message : 'Try again.', 'error');
+        pushToast(
+          'Could not send reset email',
+          getFriendlyAuthError(err, 'Please check the email address and try again.'),
+          'error'
+        );
         throw err;
       }
     },
@@ -895,14 +1072,102 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       await sendEmailVerification(auth.currentUser);
       pushToast('Verification sent', 'Check your inbox to verify your email.', 'success');
     } catch (err) {
-      pushToast('Could not resend', err instanceof Error ? err.message : 'Try later.', 'error');
+      pushToast(
+        'Could not resend',
+        getFriendlyAuthError(err, 'Please wait a moment and try again.'),
+        'error'
+      );
     }
   }, [pushToast]);
 
+  const sendPhoneCode = useCallback(
+    async (rawPhoneNumber: string): Promise<string> => {
+      const formatted = normalizePhoneNumber(rawPhoneNumber);
+      if (!/^\+[1-9]\d{6,14}$/.test(formatted)) {
+        const msg = 'Enter a valid phone number (for example, 0803 123 4567 or +2348031234567).';
+        pushToast('Invalid phone number', msg, 'error');
+        throw new Error(msg);
+      }
+      try {
+        let verifier = recaptchaVerifierRef.current;
+        if (!verifier) {
+          let host = document.getElementById('yardplug-recaptcha-host');
+          if (!host) {
+            host = document.createElement('div');
+            host.id = 'yardplug-recaptcha-host';
+            document.body.appendChild(host);
+          }
+          const mountNode = document.createElement('div');
+          host.appendChild(mountNode);
+          verifier = new RecaptchaVerifier(auth, mountNode, {
+            size: 'invisible',
+            'expired-callback': () => {
+              recaptchaNeedsResetRef.current = true;
+            },
+          });
+          const widgetId = await verifier.render();
+          recaptchaVerifierRef.current = verifier;
+          recaptchaWidgetIdRef.current = widgetId;
+          recaptchaNeedsResetRef.current = false;
+        } else if (recaptchaNeedsResetRef.current) {
+          resetRecaptchaWidget();
+          recaptchaNeedsResetRef.current = false;
+          await new Promise((resolve) => window.setTimeout(resolve, 100));
+        }
+        const result = await signInWithPhoneNumber(auth, formatted, verifier);
+        confirmationResultRef.current = result;
+        pushToast('Code sent', `We sent a 6-digit SMS code to ${formatted}.`, 'success');
+        return formatted;
+      } catch (err) {
+        recaptchaNeedsResetRef.current = true;
+        pushToast(
+          'Could not send SMS code',
+          getFriendlyAuthError(err, 'Please check the phone number and try again.'),
+          'error'
+        );
+        throw err;
+      }
+    },
+    [pushToast, resetRecaptchaWidget]
+  );
+
+  const verifyPhoneCode = useCallback(
+    async (code: string) => {
+      const confirmation = confirmationResultRef.current;
+      if (!confirmation) {
+        const msg = 'Request a verification code first.';
+        pushToast('No active code', msg, 'error');
+        throw new Error(msg);
+      }
+      try {
+        await confirmation.confirm(code.trim());
+        clearPhoneVerification();
+        pushToast('Signed in', 'Your phone number has been verified.', 'success');
+      } catch (err) {
+        pushToast(
+          'Verification failed',
+          getFriendlyAuthError(err, 'Check the 6-digit code and try again.'),
+          'error'
+        );
+        throw err;
+      }
+    },
+    [clearPhoneVerification, pushToast]
+  );
+
   const logout = useCallback(async () => {
+    clearPhoneVerification();
     setIsDemoMode(false);
     setIsAdminFlag(false);
     setProfile(null);
+    firestoreNotifIdsRef.current.clear();
+    setNotifications(
+      dismissedNotifIdsRef.current.has('notif_welcome')
+        ? []
+        : [buildWelcomeNotification(readNotifIdsRef.current)]
+    );
+    setNotificationsError(null);
+    setNotificationsLoading(false);
     try {
       if (auth.currentUser) {
         await signOut(auth);
@@ -993,36 +1258,42 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         ]);
       }
 
-      // Seed local interactive demo notifications & conversation for previewing UI cleanly
-      setNotifications((prev) =>
-        prev.some((n) => n.id.startsWith('notif_demo_'))
-          ? prev
-          : [
-              {
-                id: 'notif_demo_order',
-                userId: demoUid,
-                type: 'order_accepted',
-                category: 'orders',
-                title: 'Sample preview: Order update',
-                body: 'Ekiti Threads accepted your demo order and started preparing it.',
-                actionUrl: '/orders',
-                read: false,
-                createdAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
-              },
-              {
-                id: 'notif_demo_booking',
-                userId: demoUid,
-                type: 'booking_reminder_24h',
-                category: 'bookings',
-                title: 'Sample preview: Upcoming booking',
-                body: 'Remember to confirm your slot with Royal Fade Studio.',
-                actionUrl: '/bookings',
-                read: false,
-                createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
-              },
-              ...prev,
-            ]
+      // Seed local interactive demo notifications (skipping any the user already dismissed)
+      const rawDemoNotifs: AppNotification[] = [
+        {
+          id: 'notif_demo_order',
+          userId: demoUid,
+          type: 'order_accepted',
+          category: 'orders',
+          title: 'Sample preview: Order update',
+          body: 'Ekiti Threads accepted your demo order and started preparing it.',
+          actionUrl: '/orders',
+          read: readNotifIdsRef.current.has('notif_demo_order'),
+          createdAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+        },
+        {
+          id: 'notif_demo_booking',
+          userId: demoUid,
+          type: 'booking_reminder_24h',
+          category: 'bookings',
+          title: 'Sample preview: Upcoming booking',
+          body: 'Remember to confirm your slot with Royal Fade Studio.',
+          actionUrl: '/bookings',
+          read: readNotifIdsRef.current.has('notif_demo_booking'),
+          createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+        },
+      ];
+      const demoNotifCandidates = rawDemoNotifs.filter(
+        (n) => !dismissedNotifIdsRef.current.has(n.id)
       );
+
+      if (demoNotifCandidates.length > 0) {
+        setNotifications((prev) => {
+          const existingIds = new Set(prev.map((n) => n.id));
+          const toAdd = demoNotifCandidates.filter((n) => !existingIds.has(n.id));
+          return toAdd.length > 0 ? [...toAdd, ...prev] : prev;
+        });
+      }
 
       if (role === 'vendor' && promotions.length === 0) {
         setPromotions([
@@ -1056,9 +1327,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const now = new Date().toISOString();
       if (firebaseUser && !isDemoMode) {
         try {
+          const nextPhone = (patch.phone || (!profile.email ? firebaseUser.phoneNumber || '' : '')).slice(0, 32);
           await updateDoc(doc(db, 'users', firebaseUser.uid), {
             displayName: patch.displayName.slice(0, 100),
-            phone: (patch.phone || '').slice(0, 32),
+            phone: nextPhone,
             location: (patch.location || 'Oye-Ekiti').slice(0, 120),
             updatedAt: serverTimestamp(),
           });
@@ -1130,7 +1402,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         comment: comment.trim().slice(0, 600),
         createdAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
         try {
           await setDoc(doc(db, 'reviews', id), {
             ...review,
@@ -1245,7 +1517,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
         try {
           await setDoc(doc(db, 'orders', id), {
             ...order,
@@ -1327,7 +1599,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
         try {
           await setDoc(doc(db, 'bookings', id), {
             ...booking,
@@ -1436,7 +1708,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
         try {
           await setDoc(doc(db, 'vendorApplications', id), {
             ...application,
@@ -1479,7 +1751,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
         try {
           await setDoc(doc(db, 'products', id), {
             ...product,
@@ -1545,7 +1817,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
         try {
           await setDoc(doc(db, 'services', id), {
             ...service,
@@ -1714,36 +1986,103 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const markNotificationRead = useCallback(
     (id: string) => {
       setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-      if (firebaseUser && !isDemoMode && !id.startsWith('notif_welcome') && !id.startsWith('notif_demo_')) {
-        void updateDoc(doc(db, 'notifications', id), { read: true }).catch(() => {});
+      if (isLocalNotificationId(id)) {
+        readNotifIdsRef.current.add(id);
+        writeIdList(READ_NOTIF_KEY, readNotifIdsRef.current);
+        return;
+      }
+      if (firebaseUser && !isDemoMode && firestoreNotifIdsRef.current.has(id)) {
+        void updateDoc(doc(db, 'notifications', id), { read: true }).catch((err) => {
+          console.warn('Failed to mark notification read:', err);
+          setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: false } : n)));
+          pushToast('Could not update notification', 'Please check your connection and try again.', 'error');
+        });
       }
     },
-    [firebaseUser, isDemoMode]
+    [firebaseUser, isDemoMode, pushToast]
   );
 
   const markAllNotificationsRead = useCallback(async () => {
     const unread = notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+
+    const previousSnapshot = unread.map((n) => n.id);
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    if (firebaseUser && !isDemoMode && unread.length > 0) {
-      const batch = writeBatch(db);
-      unread.forEach((n) => {
-        if (!n.id.startsWith('notif_welcome') && !n.id.startsWith('notif_demo_')) {
+
+    let updatedLocal = false;
+    const remoteUnread: AppNotification[] = [];
+    unread.forEach((n) => {
+      if (isLocalNotificationId(n.id)) {
+        readNotifIdsRef.current.add(n.id);
+        updatedLocal = true;
+      } else if (firestoreNotifIdsRef.current.has(n.id)) {
+        remoteUnread.push(n);
+      }
+    });
+    if (updatedLocal) {
+      writeIdList(READ_NOTIF_KEY, readNotifIdsRef.current);
+    }
+
+    if (firebaseUser && !isDemoMode && remoteUnread.length > 0) {
+      try {
+        const batch = writeBatch(db);
+        remoteUnread.forEach((n) => {
           batch.update(doc(db, 'notifications', n.id), { read: true });
-        }
-      });
-      await batch.commit().catch(() => {});
+        });
+        await batch.commit();
+      } catch (err) {
+        console.warn('Failed to mark all notifications read:', err);
+        const rollbackIds = new Set(previousSnapshot.filter((id) => !isLocalNotificationId(id)));
+        setNotifications((prev) =>
+          prev.map((n) => (rollbackIds.has(n.id) ? { ...n, read: false } : n))
+        );
+        pushToast('Could not mark all read', 'Please check your connection and try again.', 'error');
+        return;
+      }
     }
     pushToast('All caught up', 'All notifications marked as read.', 'success');
   }, [firebaseUser, isDemoMode, notifications, pushToast]);
 
   const deleteNotification = useCallback(
     async (id: string) => {
+      const removedIndex = notifications.findIndex((n) => n.id === id);
+      const removedItem = removedIndex >= 0 ? notifications[removedIndex] : null;
       setNotifications((prev) => prev.filter((n) => n.id !== id));
-      if (firebaseUser && !isDemoMode && !id.startsWith('notif_welcome') && !id.startsWith('notif_demo_')) {
-        await deleteDoc(doc(db, 'notifications', id)).catch(() => {});
+
+      if (isLocalNotificationId(id)) {
+        dismissedNotifIdsRef.current.add(id);
+        writeIdList(DISMISSED_NOTIF_KEY, dismissedNotifIdsRef.current);
+        return;
+      }
+
+      if (firebaseUser && !isDemoMode && firestoreNotifIdsRef.current.has(id)) {
+        try {
+          await deleteDoc(doc(db, 'notifications', id));
+          firestoreNotifIdsRef.current.delete(id);
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if (code === 'not-found') {
+            firestoreNotifIdsRef.current.delete(id);
+            return;
+          }
+          console.warn('Failed to delete notification:', err);
+          if (removedItem) {
+            setNotifications((prev) => {
+              if (prev.some((n) => n.id === id)) return prev;
+              const next = [...prev];
+              next.splice(Math.min(removedIndex, next.length), 0, removedItem);
+              return next;
+            });
+          }
+          pushToast(
+            'Could not delete notification',
+            'Please check your connection and try again.',
+            'error'
+          );
+        }
       }
     },
-    [firebaseUser, isDemoMode]
+    [firebaseUser, isDemoMode, notifications, pushToast]
   );
 
   const loadMoreNotifications = useCallback(() => {
@@ -1941,7 +2280,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
         try {
           await setDoc(doc(db, 'conversations', convId), {
             ...conv,
@@ -2057,7 +2396,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
         await setDoc(doc(db, 'promotions', id), {
           ...promo,
           createdAt: serverTimestamp(),
@@ -2249,6 +2588,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     registerWithEmail,
     resetPassword,
     resendVerification,
+    sendPhoneCode,
+    verifyPhoneCode,
+    clearPhoneVerification,
     logout,
     enableDemoMode,
     updateUserProfile,

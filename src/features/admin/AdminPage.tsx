@@ -50,7 +50,7 @@ export const AdminPage: React.FC = () => {
           </div>
           <h1 className="text-2xl font-extrabold text-[#172C35]">Admin access required</h1>
           <p className="text-sm text-slate-600 leading-relaxed">
-            This console is restricted to authorized administrators verified by Firestore security rules. Sign in with an admin account or choose Admin Demo to preview the interface locally.
+            This console is restricted to authorized administrators verified by Firestore security rules. Please sign in with an admin account to continue.
           </p>
           <button
             type="button"

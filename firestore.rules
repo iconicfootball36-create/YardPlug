@@ -28,6 +28,15 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isVerifiedIdentity() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        ('phone_number' in request.auth.token &&
+          request.auth.token.phone_number is string &&
+          request.auth.token.phone_number.size() >= 7)
+      );
+    }
+
     function isAdmin() {
       return isVerified() && (
         request.auth.token.email == 'iconicfootball36@gmail.com' ||
@@ -56,7 +65,7 @@ service cloud.firestore {
     }
 
     function isApprovedVendorForStore(storeId) {
-      return isVerified() &&
+      return isVerifiedIdentity() &&
         exists(/databases/$(database)/documents/stores/$(storeId)) &&
         get(/databases/$(database)/documents/stores/$(storeId)).data.ownerUid == request.auth.uid &&
         get(/databases/$(database)/documents/stores/$(storeId)).data.status == 'active';
@@ -74,8 +83,9 @@ service cloud.firestore {
         data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'location', 'avatarUrl', 'vendorStatus', 'storeId', 'favoriteIds', 'createdAt', 'updatedAt']) &&
         data.uid == userId &&
         isNonEmptyStr(data.displayName, 1, 100) &&
-        isNonEmptyStr(data.email, 3, 160) &&
+        data.email is string && data.email.size() <= 160 &&
         isOptionalStr(data, 'phone', 32) &&
+        (data.email.size() >= 3 || ('phone' in data && data.phone is string && data.phone.size() >= 7)) &&
         isOptionalStr(data, 'location', 120) &&
         isOptionalStr(data, 'avatarUrl', 500) &&
         isOptionalStr(data, 'storeId', 128) &&
@@ -435,7 +445,7 @@ service cloud.firestore {
     match /vendorApplications/{applicationId} {
       allow get: if isSignedIn() && isValidId(applicationId) && (existing().applicantUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().applicantUid == request.auth.uid || isAdmin());
-      allow create: if isVerified() &&
+      allow create: if isVerifiedIdentity() &&
         isValidId(applicationId) &&
         isValidVendorApplication(incoming(), applicationId) &&
         incoming().applicantUid == request.auth.uid &&
@@ -469,7 +479,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'location', 'logoUrl', 'verified', 'status', 'updatedAt'])) ||
-          (isVerified() && existing().ownerUid == request.auth.uid && existing().status == 'active' &&
+          (isVerifiedIdentity() && existing().ownerUid == request.auth.uid && existing().status == 'active' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'location', 'logoUrl', 'updatedAt']))
         );
       allow delete: if isAdmin();
@@ -485,7 +495,7 @@ service cloud.firestore {
     match /products/{productId} {
       allow get: if isValidId(productId) && (existing().status == 'active' || isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
       allow list: if existing().status == 'active' || isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
-      allow create: if isVerified() &&
+      allow create: if isVerifiedIdentity() &&
         isValidId(productId) &&
         isValidProduct(incoming(), productId) &&
         incoming().ownerUid == request.auth.uid &&
@@ -501,7 +511,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'updatedAt'])) ||
-          (isVerified() && existing().ownerUid == request.auth.uid &&
+          (isVerifiedIdentity() && existing().ownerUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'status', 'updatedAt']))
         );
       allow delete: if isSignedIn() && isValidId(productId) && (existing().ownerUid == request.auth.uid || isAdmin());
@@ -510,7 +520,7 @@ service cloud.firestore {
     match /services/{serviceId} {
       allow get: if isValidId(serviceId) && (existing().status == 'active' || isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
       allow list: if existing().status == 'active' || isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
-      allow create: if isVerified() &&
+      allow create: if isVerifiedIdentity() &&
         isValidId(serviceId) &&
         isValidService(incoming(), serviceId) &&
         incoming().ownerUid == request.auth.uid &&
@@ -526,7 +536,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'startingPriceKobo', 'durationMinutes', 'location', 'imageUrl', 'availableSlots', 'updatedAt'])) ||
-          (isVerified() && existing().ownerUid == request.auth.uid &&
+          (isVerifiedIdentity() && existing().ownerUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'startingPriceKobo', 'durationMinutes', 'location', 'imageUrl', 'availableSlots', 'status', 'updatedAt']))
         );
       allow delete: if isSignedIn() && isValidId(serviceId) && (existing().ownerUid == request.auth.uid || isAdmin());
@@ -535,7 +545,7 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
-      allow create: if isVerified() &&
+      allow create: if isVerifiedIdentity() &&
         isValidId(orderId) &&
         isValidOrder(incoming(), orderId) &&
         incoming().buyerUid == request.auth.uid &&
@@ -569,7 +579,7 @@ service cloud.firestore {
     match /bookings/{bookingId} {
       allow get: if isSignedIn() && isValidId(bookingId) && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
-      allow create: if isVerified() &&
+      allow create: if isVerifiedIdentity() &&
         isValidId(bookingId) &&
         isValidBooking(incoming(), bookingId) &&
         incoming().buyerUid == request.auth.uid &&
@@ -620,7 +630,7 @@ service cloud.firestore {
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId);
       allow list: if true;
-      allow create: if isVerified() &&
+      allow create: if isVerifiedIdentity() &&
         isValidId(reviewId) &&
         isValidReview(incoming(), reviewId) &&
         incoming().authorUid == request.auth.uid &&
@@ -712,7 +722,7 @@ service cloud.firestore {
     match /conversations/{conversationId} {
       allow get: if isSignedIn() && isValidId(conversationId) && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
-      allow create: if isVerified() &&
+      allow create: if isVerifiedIdentity() &&
         isValidId(conversationId) &&
         isValidConversation(incoming(), conversationId) &&
         incoming().buyerUid == request.auth.uid &&
@@ -746,7 +756,7 @@ service cloud.firestore {
     match /promotions/{promotionId} {
       allow get: if isSignedIn() && isValidId(promotionId) && (existing().vendorUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().vendorUid == request.auth.uid || isAdmin());
-      allow create: if isVerified() &&
+      allow create: if isVerifiedIdentity() &&
         isValidId(promotionId) &&
         isValidPromotion(incoming(), promotionId) &&
         incoming().vendorUid == request.auth.uid &&
@@ -779,7 +789,7 @@ service cloud.firestore {
     match /reports/{reportId} {
       allow get: if isSignedIn() && isValidId(reportId) && (existing().reporterUid == request.auth.uid || isAdmin());
       allow list: if isAdmin();
-      allow create: if isVerified() &&
+      allow create: if isVerifiedIdentity() &&
         isValidId(reportId) &&
         isValidReport(incoming(), reportId) &&
         incoming().reporterUid == request.auth.uid &&
