@@ -665,8 +665,37 @@ export const SellPage: React.FC = () => {
     );
   }
 
+  // 4b. Approved vendor whose store record is still syncing (never bounce back to the application form)
+  if (effectiveStatus === 'approved' && !myStore && !editingApplication) {
+    return (
+      <div className="max-w-xl mx-auto px-4 sm:px-6 pt-8 pb-12">
+        <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-700 mx-auto flex items-center justify-center">
+            <CheckCircle2 className="w-6 h-6" />
+          </div>
+          <VerificationBadge status="approved" showDisclaimer />
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#172C35]">
+            Setting up your verified store…
+          </h1>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Your vendor application is approved! We&apos;re syncing your store profile now. If this takes more than a few seconds, refresh the page.
+          </p>
+          <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="min-h-[42px] px-5 rounded-xl bg-[#2457D6] text-white text-sm font-semibold hover:bg-[#1B46B3] transition-colors"
+            >
+              Refresh store
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // 5. Multi-step Vendor Onboarding Wizard (none, draft, or editing resubmission)
-  if (effectiveStatus !== 'approved' || !myStore || editingApplication) {
+  if (effectiveStatus !== 'approved' || editingApplication) {
     const progressPercent = Math.round((step / WIZARD_STEPS.length) * 100);
     const isResubmitting =
       myApplication && ['more_info_required', 'rejected'].includes(myApplication.status);
@@ -1258,6 +1287,7 @@ export const SellPage: React.FC = () => {
   }
 
   // 6. Approved & Active Vendor Dashboard
+  if (!myStore) return null;
   const myProducts = products.filter((p) => p.storeId === myStore.id);
   const myServices = services.filter((s) => s.storeId === myStore.id);
   const myOrders = orders.filter((o) => o.storeId === myStore.id);

@@ -774,6 +774,52 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     );
 
+    // Real-time Profile listener (keeps vendorStatus & storeId instantly synced after admin decisions)
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', uid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, unknown>;
+        const nowIso = new Date().toISOString();
+        setProfile((prev) => ({
+          uid,
+          displayName: String(data.displayName || prev?.displayName || firebaseUser.displayName || 'YardPlug User'),
+          email: String(data.email || prev?.email || firebaseUser.email || ''),
+          phone: data.phone ? String(data.phone) : prev?.phone,
+          location: data.location ? String(data.location) : prev?.location || 'Oye-Ekiti',
+          avatarUrl: data.avatarUrl ? String(data.avatarUrl) : prev?.avatarUrl || firebaseUser.photoURL || undefined,
+          vendorStatus: (data.vendorStatus as UserProfile['vendorStatus']) || 'none',
+          storeId: data.storeId ? String(data.storeId) : undefined,
+          favoriteIds: Array.isArray(data.favoriteIds) ? (data.favoriteIds as string[]) : prev?.favoriteIds || [],
+          createdAt: data.createdAt ? toIsoString(data.createdAt) : prev?.createdAt || nowIso,
+          updatedAt: data.updatedAt ? toIsoString(data.updatedAt) : nowIso,
+        }));
+      },
+      () => {}
+    );
+
+    // Real-time Owned Stores listener (ensures approved vendor always has their store even beyond public catalog limit)
+    const unsubMyStores = onSnapshot(
+      query(collection(db, 'stores'), where('ownerUid', '==', uid), limit(5)),
+      (snap) => {
+        if (snap.empty) return;
+        const owned = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            ...(data as unknown as Store),
+            id: d.id,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        setStores((prev) => {
+          const ownedIds = new Set(owned.map((s) => s.id));
+          return [...owned, ...prev.filter((s) => !ownedIds.has(s.id))];
+        });
+      },
+      () => {}
+    );
+
     // Real-time Device Tokens listener
     const unsubTokens = onSnapshot(
       query(collection(db, 'deviceTokens'), where('userId', '==', uid), limit(15)),
@@ -1020,6 +1066,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return () => {
       cancelled = true;
       activeUnsubNotifs();
+      unsubProfile();
+      unsubMyStores();
       unsubTokens();
       unsubBuyerConvs();
       unsubVendorConvs();
@@ -1675,15 +1723,14 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [profile, vendorApplications]
   );
 
-  const myStore = useMemo(
-    () =>
-      profile?.storeId
-        ? stores.find((s) => s.id === profile.storeId) ?? null
-        : profile
-          ? stores.find((s) => s.ownerUid === profile.uid) ?? null
-          : null,
-    [profile, stores]
-  );
+  const myStore = useMemo(() => {
+    if (!profile) return null;
+    if (profile.storeId) {
+      const byId = stores.find((s) => s.id === profile.storeId);
+      if (byId) return byId;
+    }
+    return stores.find((s) => s.ownerUid === profile.uid) ?? null;
+  }, [profile, stores]);
 
   const submitVendorApplication = useCallback(
     async (input: {
@@ -2231,6 +2278,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           ? prev.map((s) => (s.id === storeId ? { ...s, status: 'active', verified: true, updatedAt: now } : s))
           : [newStore, ...prev]
       );
+      if (app.applicantUid === firebaseUser.uid) {
+        setProfile((prev) =>
+          prev ? { ...prev, vendorStatus: 'approved', storeId, updatedAt: now } : prev
+        );
+      }
       pushToast('Vendor approved', `${app.businessName} is now active.`, 'success');
     },
     [firebaseUser, isAdminFlag, isDemoMode, pushToast, queueAdminAuditAndNotif, vendorApplications]
