@@ -37,6 +37,7 @@ export const ProductDetailsPage: React.FC = () => {
   } = useMarketplace();
 
   const product = products.find((p) => p.id === productId);
+  const productStore = product ? stores.find((s) => s.id === product.storeId) ?? null : null;
   const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));
   const isVerifiedVendor = product ? verifiedStoreIds.has(product.storeId) : false;
   const [qty, setQty] = useState(1);
@@ -189,8 +190,12 @@ export const ProductDetailsPage: React.FC = () => {
                 to={`/stores/${product.storeId}`}
                 className="flex items-center gap-3 group rounded-xl p-1 -m-1 hover:bg-slate-50 transition-colors"
               >
-                <div className="w-10 h-10 rounded-xl bg-[#172C35] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                  {product.vendorName.slice(0, 2).toUpperCase()}
+                <div className="w-10 h-10 rounded-xl bg-[#172C35] text-white text-xs font-bold flex items-center justify-center shrink-0 overflow-hidden border border-slate-200">
+                  {productStore?.logoUrl ? (
+                    <img src={productStore.logoUrl} alt={product.vendorName} className="w-full h-full object-cover" />
+                  ) : (
+                    product.vendorName.slice(0, 2).toUpperCase()
+                  )}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">

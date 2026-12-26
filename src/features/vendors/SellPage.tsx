@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { sendEmailVerification } from 'firebase/auth';
 import {
@@ -8,14 +8,20 @@ import {
   BadgeCheck,
   Bell,
   Building2,
+  Camera,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FileText,
+  Globe,
   Image as ImageIcon,
   Lock,
+  Mail,
   MailCheck,
+  MapPin,
   MessageSquare,
   Pencil,
+  Phone,
   Plus,
   RefreshCw,
   Save,
@@ -169,8 +175,36 @@ export const SellPage: React.FC = () => {
   const [confirmDeleteServiceId, setConfirmDeleteServiceId] = useState<string | null>(null);
 
   // Store settings
+  const [storeName, setStoreName] = useState(myStore?.name || '');
+  const [storeTagline, setStoreTagline] = useState(myStore?.tagline || '');
   const [storeDesc, setStoreDesc] = useState(myStore?.description || '');
+  const [storeCategory, setStoreCategory] = useState(myStore?.category || 'Fashion');
   const [storeLoc, setStoreLoc] = useState(myStore?.location || 'Oye-Ekiti');
+  const [storeAddress, setStoreAddress] = useState(myStore?.address || '');
+  const [storeHours, setStoreHours] = useState(myStore?.businessHours || '');
+  const [storePhone, setStorePhone] = useState(myStore?.contactPhone || '');
+  const [storeEmail, setStoreEmail] = useState(myStore?.contactEmail || '');
+  const [storeSocial, setStoreSocial] = useState(myStore?.socialHandle || '');
+  const [storeLogoUrl, setStoreLogoUrl] = useState(myStore?.logoUrl || '');
+  const [storeBannerUrl, setStoreBannerUrl] = useState(myStore?.bannerUrl || '');
+  const [savingStoreSettings, setSavingStoreSettings] = useState(false);
+  const [storeSettingsError, setStoreSettingsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!myStore) return;
+    setStoreName(myStore.name || '');
+    setStoreTagline(myStore.tagline || '');
+    setStoreDesc(myStore.description || '');
+    setStoreCategory(myStore.category || 'Fashion');
+    setStoreLoc(myStore.location || 'Oye-Ekiti');
+    setStoreAddress(myStore.address || '');
+    setStoreHours(myStore.businessHours || '');
+    setStorePhone(myStore.contactPhone || '');
+    setStoreEmail(myStore.contactEmail || '');
+    setStoreSocial(myStore.socialHandle || '');
+    setStoreLogoUrl(myStore.logoUrl || '');
+    setStoreBannerUrl(myStore.bannerUrl || '');
+  }, [myStore?.id, myStore?.updatedAt]);
 
   // YardPlug Promote state
   const [promoTitle, setPromoTitle] = useState('');
@@ -1600,38 +1634,54 @@ export const SellPage: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2 flex-wrap">
-            <p className="text-xs font-semibold text-[#2457D6]">Vendor Dashboard</p>
-            {myStore.verified ? (
-              <VerifiedBlueTick showLabel size="md" />
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="w-14 h-14 rounded-2xl bg-[#172C35] text-white font-extrabold text-lg flex items-center justify-center shrink-0 overflow-hidden border border-slate-200">
+            {myStore.logoUrl ? (
+              <img src={myStore.logoUrl} alt={myStore.name} className="w-full h-full object-cover" />
             ) : (
-              <>
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 px-2.5 py-0.5 text-[11px] font-semibold">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Approved Store
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setTab('bluetick')}
-                  className="inline-flex items-center gap-1 rounded-full border border-[#1D9BF0]/40 bg-[#1D9BF0]/10 text-[#0B66C3] px-2.5 py-0.5 text-[11px] font-bold hover:bg-[#1D9BF0]/20 transition-colors"
-                >
-                  <BadgeCheck className="w-3.5 h-3.5 text-[#1D9BF0]" />
-                  Get Blue Tick · {formatNaira(BLUE_TICK_FEE_KOBO)}
-                </button>
-              </>
+              myStore.name.slice(0, 2).toUpperCase()
             )}
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35]">{myStore.name}</h1>
-          <p className="text-xs font-medium text-slate-500">
-            {myStore.location} · {myStore.category}
-          </p>
-          <p className="text-[11px] text-slate-400">
-            {myStore.verified
-              ? 'Blue Tick Verified Seller active across your storefront, products, and services.'
-              : `Approved stores can sell immediately. Unlock the Blue Tick Verified Seller badge for ${formatNaira(BLUE_TICK_FEE_KOBO)}.`}
-          </p>
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="text-xs font-semibold text-[#2457D6]">Vendor Dashboard</p>
+              {myStore.verified ? (
+                <VerifiedBlueTick showLabel size="md" />
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 px-2.5 py-0.5 text-[11px] font-semibold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Approved Store
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('bluetick')}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#1D9BF0]/40 bg-[#1D9BF0]/10 text-[#0B66C3] px-2.5 py-0.5 text-[11px] font-bold hover:bg-[#1D9BF0]/20 transition-colors"
+                  >
+                    <BadgeCheck className="w-3.5 h-3.5 text-[#1D9BF0]" />
+                    Get Blue Tick · {formatNaira(BLUE_TICK_FEE_KOBO)}
+                  </button>
+                </>
+              )}
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35] truncate">{myStore.name}</h1>
+            <p className="text-xs font-medium text-slate-500">
+              {myStore.location} · {myStore.category}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              {myStore.verified
+                ? 'Blue Tick Verified Seller active across your storefront, products, and services.'
+                : `Approved stores can sell immediately. Unlock the Blue Tick Verified Seller badge for ${formatNaira(BLUE_TICK_FEE_KOBO)}.`}
+            </p>
+          </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            to={`/stores/${myStore.id}`}
+            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-[#2457D6]" />
+            View store
+          </Link>
           <Link
             to="/notifications"
             className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50"
@@ -2723,48 +2773,422 @@ export const SellPage: React.FC = () => {
       )}
 
       {tab === 'settings' && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void updateStoreSettings({ description: storeDesc, location: storeLoc });
-          }}
-          className="bg-white border border-slate-200 rounded-2xl p-6 max-w-xl space-y-4"
-        >
-          <h2 className="text-base font-bold text-[#172C35]">Store settings</h2>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-desc">
-              Store description
-            </label>
-            <textarea
-              id="st-desc"
-              rows={3}
-              value={storeDesc}
-              onChange={(e) => setStoreDesc(e.target.value)}
-              className="w-full p-3 rounded-xl border border-slate-200 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-loc">
-              Operating location
-            </label>
-            <select
-              id="st-loc"
-              value={storeLoc}
-              onChange={(e) => setStoreLoc(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
-            >
-              {NIGERIA_LOCATIONS.map((l) => (
-                <option key={l} value={l}>{l}</option>
-              ))}
-            </select>
-          </div>
-          <button
-            type="submit"
-            className="min-h-[44px] px-6 rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3]"
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setStoreSettingsError(null);
+              const cleanName = storeName.trim();
+              if (cleanName.length < 2) {
+                setStoreSettingsError('Store name must be at least 2 characters.');
+                return;
+              }
+              const cleanLogo = storeLogoUrl.trim();
+              const cleanBanner = storeBannerUrl.trim();
+              const imagePattern = /^(https?:\/\/.+|data:image\/(jpeg|png|webp);base64,.+)$/;
+              if (cleanLogo && !imagePattern.test(cleanLogo)) {
+                setStoreSettingsError('Store picture must be an uploaded JPG/PNG/WebP photo or a valid http(s) URL.');
+                return;
+              }
+              if (cleanBanner && !imagePattern.test(cleanBanner)) {
+                setStoreSettingsError('Cover banner must be an uploaded JPG/PNG/WebP photo or a valid http(s) URL.');
+                return;
+              }
+              setSavingStoreSettings(true);
+              try {
+                const ok = await updateStoreSettings({
+                  name: cleanName,
+                  category: storeCategory,
+                  tagline: storeTagline.trim(),
+                  description: storeDesc.trim(),
+                  location: storeLoc,
+                  address: storeAddress.trim(),
+                  businessHours: storeHours.trim(),
+                  contactPhone: storePhone.trim(),
+                  contactEmail: storeEmail.trim(),
+                  socialHandle: storeSocial.trim(),
+                  logoUrl: cleanLogo,
+                  bannerUrl: cleanBanner,
+                });
+                if (!ok) {
+                  setStoreSettingsError('Could not save store settings. Check your inputs and try again.');
+                }
+              } finally {
+                setSavingStoreSettings(false);
+              }
+            }}
+            className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-5"
           >
-            Save store settings
-          </button>
-        </form>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#172C35]">Store profile &amp; settings</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Customize your store picture, cover photo, bio, opening hours, and contact info shown to buyers.
+                </p>
+              </div>
+              <Link
+                to={`/stores/${myStore.id}`}
+                className="text-xs font-semibold text-[#2457D6] hover:underline inline-flex items-center gap-1 shrink-0"
+              >
+                Preview store
+                <ExternalLink className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            {storeSettingsError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{storeSettingsError}</span>
+              </div>
+            )}
+
+            {/* Store Picture / Logo */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-[#172C35]">Store picture / logo</p>
+                  <p className="text-[11px] text-slate-500">Shown on your store profile, Featured Stores, and listings.</p>
+                </div>
+                {storeLogoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setStoreLogoUrl('')}
+                    className="text-xs font-semibold text-rose-700 hover:underline"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                <div className="w-20 h-20 rounded-2xl bg-[#172C35] text-white font-extrabold text-xl flex items-center justify-center shrink-0 overflow-hidden border border-slate-200">
+                  {storeLogoUrl ? (
+                    <img src={storeLogoUrl} alt="Store preview" className="w-full h-full object-cover" />
+                  ) : (
+                    (storeName || myStore.name).slice(0, 2).toUpperCase()
+                  )}
+                </div>
+                <div className="flex-1 space-y-2">
+                  <label className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 cursor-pointer">
+                    <Camera className="w-3.5 h-3.5 text-[#2457D6]" />
+                    {storeLogoUrl ? 'Change store picture' : 'Upload store picture'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="sr-only"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setStoreSettingsError(null);
+                        try {
+                          const dataUrl = await compressListingImage(file);
+                          setStoreLogoUrl(dataUrl);
+                        } catch (err) {
+                          setStoreSettingsError(err instanceof Error ? err.message : 'Could not load store picture.');
+                        }
+                      }}
+                    />
+                  </label>
+                  <input
+                    type="url"
+                    value={storeLogoUrl.startsWith('data:') ? '' : storeLogoUrl}
+                    onChange={(e) => setStoreLogoUrl(e.target.value)}
+                    placeholder="Or paste an image URL (https://...)"
+                    className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Cover Banner */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-[#172C35]">Store cover banner (optional)</p>
+                  <p className="text-[11px] text-slate-500">Wide header photo shown at the top of your public store page.</p>
+                </div>
+                {storeBannerUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setStoreBannerUrl('')}
+                    className="text-xs font-semibold text-rose-700 hover:underline"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              {storeBannerUrl && (
+                <div className="h-28 w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                  <img src={storeBannerUrl} alt="Banner preview" className="w-full h-full object-cover" />
+                </div>
+              )}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <label className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#2457D6]" />
+                  {storeBannerUrl ? 'Replace banner photo' : 'Upload banner photo'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setStoreSettingsError(null);
+                      try {
+                        const dataUrl = await compressListingImage(file);
+                        setStoreBannerUrl(dataUrl);
+                      } catch (err) {
+                        setStoreSettingsError(err instanceof Error ? err.message : 'Could not load cover banner.');
+                      }
+                    }}
+                  />
+                </label>
+                <input
+                  type="url"
+                  value={storeBannerUrl.startsWith('data:') ? '' : storeBannerUrl}
+                  onChange={(e) => setStoreBannerUrl(e.target.value)}
+                  placeholder="Or paste cover image URL (https://...)"
+                  className="flex-1 min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-name">
+                  Store name
+                </label>
+                <input
+                  id="st-name"
+                  required
+                  minLength={2}
+                  maxLength={100}
+                  value={storeName}
+                  onChange={(e) => setStoreName(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-cat">
+                  Primary category
+                </label>
+                <select
+                  id="st-cat"
+                  value={storeCategory}
+                  onChange={(e) => setStoreCategory(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
+                >
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.name}>{c.name}</option>
+                  ))}
+                  {!categories.some((c) => c.name === storeCategory) && storeCategory && (
+                    <option value={storeCategory}>{storeCategory}</option>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-tagline">
+                Short tagline / headline
+              </label>
+              <input
+                id="st-tagline"
+                maxLength={120}
+                value={storeTagline}
+                onChange={(e) => setStoreTagline(e.target.value)}
+                placeholder="e.g., Fresh campus meals & same-day hostel delivery"
+                className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-desc">
+                About your store
+              </label>
+              <textarea
+                id="st-desc"
+                rows={3}
+                maxLength={600}
+                value={storeDesc}
+                onChange={(e) => setStoreDesc(e.target.value)}
+                placeholder="Tell buyers what you sell, your specialties, and pickup or delivery details."
+                className="w-full p-3 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-loc">
+                  Operating location
+                </label>
+                <select
+                  id="st-loc"
+                  value={storeLoc}
+                  onChange={(e) => setStoreLoc(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
+                >
+                  {NIGERIA_LOCATIONS.map((l) => (
+                    <option key={l} value={l}>{l}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-hours">
+                  Opening / business hours
+                </label>
+                <input
+                  id="st-hours"
+                  maxLength={120}
+                  value={storeHours}
+                  onChange={(e) => setStoreHours(e.target.value)}
+                  placeholder="e.g., Mon–Sat · 8:00 AM – 7:00 PM"
+                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-address">
+                Shop / pickup address
+              </label>
+              <input
+                id="st-address"
+                maxLength={240}
+                value={storeAddress}
+                onChange={(e) => setStoreAddress(e.target.value)}
+                placeholder="e.g., Shop 4, Beside FUOYE Gate, Oye-Ekiti"
+                className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-phone">
+                  Public phone / WhatsApp
+                </label>
+                <input
+                  id="st-phone"
+                  maxLength={32}
+                  value={storePhone}
+                  onChange={(e) => setStorePhone(e.target.value)}
+                  placeholder="e.g., 0803 123 4567"
+                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-email">
+                  Public business email
+                </label>
+                <input
+                  id="st-email"
+                  type="email"
+                  maxLength={160}
+                  value={storeEmail}
+                  onChange={(e) => setStoreEmail(e.target.value)}
+                  placeholder="e.g., orders@mystore.ng"
+                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-social">
+                Instagram / Social handle or website
+              </label>
+              <input
+                id="st-social"
+                maxLength={120}
+                value={storeSocial}
+                onChange={(e) => setStoreSocial(e.target.value)}
+                placeholder="e.g., @yourstore_ng or https://instagram.com/..."
+                className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingStoreSettings}
+              className="min-h-[44px] px-6 rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60 inline-flex items-center gap-2"
+            >
+              <Save className="w-4 h-4" />
+              {savingStoreSettings ? 'Saving settings…' : 'Save store settings'}
+            </button>
+          </form>
+
+          {/* Live Buyer Preview */}
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3 border-b border-slate-100 text-xs font-bold uppercase tracking-wide text-slate-500">
+              Buyer Storefront Preview
+            </div>
+            {storeBannerUrl ? (
+              <div className="h-28 w-full bg-slate-100 overflow-hidden">
+                <img src={storeBannerUrl} alt="Store banner preview" className="w-full h-full object-cover" />
+              </div>
+            ) : (
+              <div className="h-16 w-full bg-gradient-to-r from-[#172C35] to-[#2457D6]" />
+            )}
+            <div className="p-5 space-y-3">
+              <div className="flex items-start gap-3.5 -mt-10">
+                <div className="w-16 h-16 rounded-2xl bg-[#172C35] text-white font-extrabold text-lg flex items-center justify-center shrink-0 overflow-hidden border-4 border-white shadow-sm">
+                  {storeLogoUrl ? (
+                    <img src={storeLogoUrl} alt={storeName || myStore.name} className="w-full h-full object-cover" />
+                  ) : (
+                    (storeName || myStore.name).slice(0, 2).toUpperCase()
+                  )}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-lg font-extrabold text-[#172C35]">{storeName || myStore.name}</h3>
+                  {myStore.verified && <VerifiedBlueTick showLabel size="md" />}
+                </div>
+                {storeTagline.trim() && (
+                  <p className="text-xs font-semibold text-[#2457D6]">{storeTagline.trim()}</p>
+                )}
+                <p className="text-xs text-slate-500">
+                  {storeCategory} · {storeLoc}
+                </p>
+              </div>
+              {storeDesc.trim() && (
+                <p className="text-xs text-slate-600 leading-relaxed">{storeDesc.trim()}</p>
+              )}
+              <div className="pt-2 border-t border-slate-100 space-y-1.5 text-xs text-slate-600">
+                {storeAddress.trim() && (
+                  <p className="flex items-center gap-2">
+                    <MapPin className="w-3.5 h-3.5 text-[#2457D6] shrink-0" />
+                    <span>{storeAddress.trim()}</span>
+                  </p>
+                )}
+                {storeHours.trim() && (
+                  <p className="flex items-center gap-2">
+                    <Clock className="w-3.5 h-3.5 text-[#2457D6] shrink-0" />
+                    <span>{storeHours.trim()}</span>
+                  </p>
+                )}
+                {storePhone.trim() && (
+                  <p className="flex items-center gap-2">
+                    <Phone className="w-3.5 h-3.5 text-[#2457D6] shrink-0" />
+                    <span>{storePhone.trim()}</span>
+                  </p>
+                )}
+                {storeEmail.trim() && (
+                  <p className="flex items-center gap-2">
+                    <Mail className="w-3.5 h-3.5 text-[#2457D6] shrink-0" />
+                    <span>{storeEmail.trim()}</span>
+                  </p>
+                )}
+                {storeSocial.trim() && (
+                  <p className="flex items-center gap-2">
+                    <Globe className="w-3.5 h-3.5 text-[#2457D6] shrink-0" />
+                    <span>{storeSocial.trim()}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

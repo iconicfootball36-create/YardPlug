@@ -1,5 +1,15 @@
 import React from 'react';
-import { ArrowLeft, MapPin, MessageSquare, Star, Store as StoreIcon } from 'lucide-react';
+import {
+  ArrowLeft,
+  Clock,
+  Globe,
+  Mail,
+  MapPin,
+  MessageSquare,
+  Phone,
+  Star,
+  Store as StoreIcon,
+} from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { ProductCard } from '../../components/ProductCard';
@@ -54,6 +64,9 @@ export const StoreProfilePage: React.FC = () => {
     .map((w) => w[0])
     .join('')
     .toUpperCase();
+  const hasSocialUrl = Boolean(
+    store.socialHandle && /^https?:\/\//i.test(store.socialHandle.trim())
+  );
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-8 pb-10">
@@ -67,68 +80,150 @@ export const StoreProfilePage: React.FC = () => {
       </button>
 
       {/* Buyer-facing Seller Profile Header */}
-      <section className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="flex items-start sm:items-center gap-4 min-w-0">
-          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#172C35] text-white text-xl sm:text-2xl font-extrabold flex items-center justify-center shrink-0">
-            {monogram || 'YP'}
+      <section className="bg-white border border-slate-200 rounded-3xl overflow-hidden">
+        {store.bannerUrl && (
+          <div className="h-36 sm:h-48 w-full bg-slate-100 overflow-hidden border-b border-slate-100">
+            <img
+              src={store.bannerUrl}
+              alt={`${store.name} cover`}
+              className="w-full h-full object-cover"
+            />
           </div>
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35] tracking-tight">
-                {store.name}
-              </h1>
-              {isVerified && <VerifiedBlueTick showLabel size="lg" />}
-            </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-slate-600 font-medium">
-              <span>{store.category}</span>
-              <span className="inline-flex items-center gap-1">
-                <MapPin className="w-3.5 h-3.5 text-[#2457D6]" />
-                {store.location}
-              </span>
-              <span className="inline-flex items-center gap-1 text-[#172C35] font-semibold">
-                <Star className="w-3.5 h-3.5 fill-[#B8E34A] text-[#172C35]" />
-                {store.rating.toFixed(1)} ({store.reviewCount})
-              </span>
-            </div>
-            {store.description && (
-              <p className="text-sm text-slate-600 leading-relaxed max-w-2xl pt-0.5">
-                {store.description}
-              </p>
-            )}
-          </div>
-        </div>
+        )}
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => void toggleFollowStore(store.id)}
-            className={`min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold border transition-colors ${
-              isFollowing
-                ? 'bg-[#2457D6]/10 text-[#2457D6] border-[#2457D6]/30'
-                : 'bg-white text-[#172C35] border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            {isFollowing ? 'Following store' : 'Follow store'}
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              if (!profile) {
-                navigate('/auth');
-                return;
-              }
-              const convId = await startOrOpenConversation({
-                storeId: store.id,
-                vendorUid: store.ownerUid,
-                storeName: store.name,
-              });
-              if (convId) navigate(`/messages/${convId}`);
-            }}
-            className="min-h-[42px] px-4 rounded-xl bg-[#2457D6] text-white text-xs sm:text-sm font-bold hover:bg-[#1B46B3] inline-flex items-center gap-2"
-          >
-            <MessageSquare className="w-4 h-4" />
-            Message seller
-          </button>
+        <div className="p-5 sm:p-8 space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="flex items-start sm:items-center gap-4 min-w-0">
+              <div
+                className={`w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#172C35] text-white text-xl sm:text-2xl font-extrabold flex items-center justify-center shrink-0 overflow-hidden border border-slate-200 ${
+                  store.bannerUrl ? '-mt-12 sm:-mt-14 ring-4 ring-white shadow-sm' : ''
+                }`}
+              >
+                {store.logoUrl ? (
+                  <img
+                    src={store.logoUrl}
+                    alt={store.name}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  monogram || 'YP'
+                )}
+              </div>
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35] tracking-tight">
+                    {store.name}
+                  </h1>
+                  {isVerified && <VerifiedBlueTick showLabel size="lg" />}
+                </div>
+                {store.tagline && (
+                  <p className="text-sm font-semibold text-[#2457D6]">{store.tagline}</p>
+                )}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-slate-600 font-medium">
+                  <span>{store.category}</span>
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-[#2457D6]" />
+                    {store.location}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[#172C35] font-semibold">
+                    <Star className="w-3.5 h-3.5 fill-[#B8E34A] text-[#172C35]" />
+                    {store.rating.toFixed(1)} ({store.reviewCount})
+                  </span>
+                </div>
+                {store.description && (
+                  <p className="text-sm text-slate-600 leading-relaxed max-w-2xl pt-0.5">
+                    {store.description}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void toggleFollowStore(store.id)}
+                className={`min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold border transition-colors ${
+                  isFollowing
+                    ? 'bg-[#2457D6]/10 text-[#2457D6] border-[#2457D6]/30'
+                    : 'bg-white text-[#172C35] border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {isFollowing ? 'Following store' : 'Follow store'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!profile) {
+                    navigate('/auth');
+                    return;
+                  }
+                  const convId = await startOrOpenConversation({
+                    storeId: store.id,
+                    vendorUid: store.ownerUid,
+                    storeName: store.name,
+                  });
+                  if (convId) navigate(`/messages/${convId}`);
+                }}
+                className="min-h-[42px] px-4 rounded-xl bg-[#2457D6] text-white text-xs sm:text-sm font-bold hover:bg-[#1B46B3] inline-flex items-center gap-2"
+              >
+                <MessageSquare className="w-4 h-4" />
+                Message seller
+              </button>
+            </div>
+          </div>
+
+          {(store.address || store.businessHours || store.contactPhone || store.contactEmail || store.socialHandle) && (
+            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-x-6 gap-y-2.5 text-xs sm:text-sm text-slate-600">
+              {store.address && (
+                <span className="inline-flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-[#2457D6] shrink-0" />
+                  <span>{store.address}</span>
+                </span>
+              )}
+              {store.businessHours && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-[#2457D6] shrink-0" />
+                  <span>{store.businessHours}</span>
+                </span>
+              )}
+              {store.contactPhone && (
+                <a
+                  href={`tel:${store.contactPhone.replace(/[^+\d]/g, '')}`}
+                  className="inline-flex items-center gap-1.5 font-medium text-[#172C35] hover:text-[#2457D6]"
+                >
+                  <Phone className="w-4 h-4 text-[#2457D6] shrink-0" />
+                  <span>{store.contactPhone}</span>
+                </a>
+              )}
+              {store.contactEmail && (
+                <a
+                  href={`mailto:${store.contactEmail}`}
+                  className="inline-flex items-center gap-1.5 font-medium text-[#172C35] hover:text-[#2457D6]"
+                >
+                  <Mail className="w-4 h-4 text-[#2457D6] shrink-0" />
+                  <span>{store.contactEmail}</span>
+                </a>
+              )}
+              {store.socialHandle && (
+                hasSocialUrl ? (
+                  <a
+                    href={store.socialHandle.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 font-medium text-[#2457D6] hover:underline"
+                  >
+                    <Globe className="w-4 h-4 shrink-0" />
+                    <span>{store.socialHandle.trim()}</span>
+                  </a>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Globe className="w-4 h-4 text-[#2457D6] shrink-0" />
+                    <span>{store.socialHandle}</span>
+                  </span>
+                )
+              )}
+            </div>
+          )}
         </div>
       </section>
 

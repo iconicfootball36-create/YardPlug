@@ -183,14 +183,21 @@ service cloud.firestore {
 
     function isValidStore(data, storeId) {
       return data.keys().hasAll(['id', 'ownerUid', 'name', 'category', 'location', 'verified', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'ownerUid', 'name', 'description', 'category', 'location', 'logoUrl', 'verified', 'verifiedPaidAt', 'rating', 'reviewCount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'name', 'tagline', 'description', 'category', 'location', 'address', 'businessHours', 'contactPhone', 'contactEmail', 'socialHandle', 'logoUrl', 'bannerUrl', 'verified', 'verifiedPaidAt', 'rating', 'reviewCount', 'status', 'createdAt', 'updatedAt']) &&
         data.id == storeId &&
         isValidId(data.ownerUid) &&
         isNonEmptyStr(data.name, 2, 100) &&
+        isOptionalStr(data, 'tagline', 120) &&
         isOptionalStr(data, 'description', 600) &&
         isNonEmptyStr(data.category, 2, 60) &&
         isNonEmptyStr(data.location, 2, 120) &&
-        isOptionalStr(data, 'logoUrl', 500) &&
+        isOptionalStr(data, 'address', 240) &&
+        isOptionalStr(data, 'businessHours', 120) &&
+        isOptionalStr(data, 'contactPhone', 32) &&
+        isOptionalStr(data, 'contactEmail', 160) &&
+        isOptionalStr(data, 'socialHandle', 120) &&
+        isOptionalListingImage(data, 'logoUrl') &&
+        isOptionalListingImage(data, 'bannerUrl') &&
         data.verified is bool &&
         (!('verifiedPaidAt' in data) || data.verifiedPaidAt is timestamp) &&
         (!('rating' in data) || isValidRating(data.rating)) &&
@@ -613,9 +620,9 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'location', 'logoUrl', 'verified', 'verifiedPaidAt', 'status', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tagline', 'description', 'category', 'location', 'address', 'businessHours', 'contactPhone', 'contactEmail', 'socialHandle', 'logoUrl', 'bannerUrl', 'verified', 'verifiedPaidAt', 'status', 'updatedAt'])) ||
           (isVerified() && existing().ownerUid == request.auth.uid && existing().status == 'active' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'location', 'logoUrl', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tagline', 'description', 'category', 'location', 'address', 'businessHours', 'contactPhone', 'contactEmail', 'socialHandle', 'logoUrl', 'bannerUrl', 'updatedAt']))
         );
       allow delete: if isAdmin();
     }

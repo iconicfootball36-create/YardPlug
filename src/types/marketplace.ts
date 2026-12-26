@@ -90,10 +90,17 @@ export interface Store {
   id: string;
   ownerUid: string;
   name: string;
+  tagline?: string;
   description?: string;
   category: string;
   location: string;
+  address?: string;
+  businessHours?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  socialHandle?: string;
   logoUrl?: string;
+  bannerUrl?: string;
   verified: boolean;
   verifiedPaidAt?: string;
   rating: number;

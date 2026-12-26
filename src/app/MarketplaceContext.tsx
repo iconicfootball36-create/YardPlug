@@ -326,7 +326,7 @@ interface MarketplaceContextValue {
   addVendorService: (input: Omit<Service, 'id' | 'storeId' | 'ownerUid' | 'providerName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>) => Promise<boolean>;
   updateVendorService: (serviceId: string, patch: Partial<Service>) => Promise<boolean>;
   removeVendorService: (serviceId: string) => Promise<boolean>;
-  updateStoreSettings: (patch: Partial<Store>) => Promise<void>;
+  updateStoreSettings: (patch: Partial<Store>) => Promise<boolean>;
   verificationRequests: VerificationRequest[];
   submitBlueTickPayment: (input: {
     paymentMethod: VerificationPaymentMethod;
@@ -2503,24 +2503,132 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   const updateStoreSettings = useCallback(
-    async (patch: Partial<Store>) => {
-      if (!myStore) return;
+    async (patch: Partial<Store>): Promise<boolean> => {
+      if (!myStore) return false;
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {
+          // ignore
+        }
+      }
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast('Email verification required', 'Verify your email before updating store settings.', 'error');
+        return false;
+      }
+
+      const imagePattern = /^(https?:\/\/.+|data:image\/(jpeg|png|webp);base64,.+)$/;
+      const cleanPatch: Partial<Store> = {};
+      const firestorePatch: Record<string, unknown> = {};
+
+      if (patch.name !== undefined) {
+        const cleanName = patch.name.trim().slice(0, 100);
+        if (cleanName.length < 2) {
+          pushToast('Invalid store name', 'Store name must be at least 2 characters.', 'error');
+          return false;
+        }
+        cleanPatch.name = cleanName;
+        firestorePatch.name = cleanName;
+      }
+      if (patch.category !== undefined) {
+        const cleanCat = patch.category.trim().slice(0, 60);
+        if (cleanCat.length < 2) {
+          pushToast('Invalid category', 'Please choose a store category.', 'error');
+          return false;
+        }
+        cleanPatch.category = cleanCat;
+        firestorePatch.category = cleanCat;
+      }
+      if (patch.location !== undefined) {
+        const cleanLoc = patch.location.trim().slice(0, 120);
+        if (cleanLoc.length < 2) {
+          pushToast('Invalid location', 'Please select an operating location.', 'error');
+          return false;
+        }
+        cleanPatch.location = cleanLoc;
+        firestorePatch.location = cleanLoc;
+      }
+      if (patch.tagline !== undefined) {
+        const cleanTagline = patch.tagline.trim().slice(0, 120);
+        cleanPatch.tagline = cleanTagline;
+        firestorePatch.tagline = cleanTagline;
+      }
+      if (patch.description !== undefined) {
+        const cleanDesc = patch.description.trim().slice(0, 600);
+        cleanPatch.description = cleanDesc;
+        firestorePatch.description = cleanDesc;
+      }
+      if (patch.address !== undefined) {
+        const cleanAddress = patch.address.trim().slice(0, 240);
+        cleanPatch.address = cleanAddress;
+        firestorePatch.address = cleanAddress;
+      }
+      if (patch.businessHours !== undefined) {
+        const cleanHours = patch.businessHours.trim().slice(0, 120);
+        cleanPatch.businessHours = cleanHours;
+        firestorePatch.businessHours = cleanHours;
+      }
+      if (patch.contactPhone !== undefined) {
+        const cleanPhone = patch.contactPhone.trim().slice(0, 32);
+        cleanPatch.contactPhone = cleanPhone;
+        firestorePatch.contactPhone = cleanPhone;
+      }
+      if (patch.contactEmail !== undefined) {
+        const cleanEmail = patch.contactEmail.trim().slice(0, 160);
+        cleanPatch.contactEmail = cleanEmail;
+        firestorePatch.contactEmail = cleanEmail;
+      }
+      if (patch.socialHandle !== undefined) {
+        const cleanSocial = patch.socialHandle.trim().slice(0, 120);
+        cleanPatch.socialHandle = cleanSocial;
+        firestorePatch.socialHandle = cleanSocial;
+      }
+      if (patch.logoUrl !== undefined) {
+        const cleanLogo = patch.logoUrl.trim();
+        if (cleanLogo && (cleanLogo.length > 250000 || !imagePattern.test(cleanLogo))) {
+          pushToast('Invalid store picture', 'Use a JPG/PNG/WebP upload or valid http(s) image URL.', 'error');
+          return false;
+        }
+        cleanPatch.logoUrl = cleanLogo;
+        firestorePatch.logoUrl = cleanLogo;
+      }
+      if (patch.bannerUrl !== undefined) {
+        const cleanBanner = patch.bannerUrl.trim();
+        if (cleanBanner && (cleanBanner.length > 250000 || !imagePattern.test(cleanBanner))) {
+          pushToast('Invalid store cover banner', 'Use a JPG/PNG/WebP upload or valid http(s) image URL.', 'error');
+          return false;
+        }
+        cleanPatch.bannerUrl = cleanBanner;
+        firestorePatch.bannerUrl = cleanBanner;
+      }
+
+      const now = new Date().toISOString();
       if (firebaseUser && !isDemoMode) {
         try {
           await updateDoc(doc(db, 'stores', myStore.id), {
-            ...patch,
+            ...firestorePatch,
             updatedAt: serverTimestamp(),
           });
         } catch (err) {
-          console.warn('Updated store settings locally:', err);
+          console.warn('Could not update store settings:', err);
+          pushToast(
+            'Could not save store settings',
+            err instanceof Error ? err.message : 'Please try again.',
+            'error'
+          );
+          return false;
         }
       }
-      setStores((prev) =>
-        prev.map((s) => (s.id === myStore.id ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s))
-      );
-      pushToast('Store settings saved', undefined, 'success');
+
+      const applyStorePatch = (list: Store[]) =>
+        list.map((s) => (s.id === myStore.id ? { ...s, ...cleanPatch, updatedAt: now } : s));
+      ownedStoresRef.current = applyStorePatch(ownedStoresRef.current);
+      publicStoresRef.current = applyStorePatch(publicStoresRef.current);
+      syncStoresFromRefs();
+      pushToast('Store settings saved', 'Your store profile and info are now live.', 'success');
+      return true;
     },
-    [firebaseUser, isDemoMode, myStore, pushToast]
+    [firebaseUser, isDemoMode, myStore, pushToast, syncStoresFromRefs]
   );
 
   // Admin vendor verification actions (all persisted atomically with audit logs + in-app vendor notifications)

@@ -34,6 +34,7 @@ export const ServiceDetailsPage: React.FC = () => {
   } = useMarketplace();
 
   const service = services.find((s) => s.id === serviceId);
+  const serviceStore = service ? stores.find((s) => s.id === service.storeId) ?? null : null;
   const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));
   const isVerifiedVendor = service ? verifiedStoreIds.has(service.storeId) : false;
   const [selectedSlot, setSelectedSlot] = useState(service?.availableSlots[0] || '');
@@ -122,6 +123,13 @@ export const ServiceDetailsPage: React.FC = () => {
                     to={`/stores/${service.storeId}`}
                     className="font-bold text-[#172C35] hover:text-[#2457D6] inline-flex items-center gap-1.5"
                   >
+                    {serviceStore?.logoUrl && (
+                      <img
+                        src={serviceStore.logoUrl}
+                        alt={service.providerName}
+                        className="w-5 h-5 rounded-md object-cover border border-slate-200"
+                      />
+                    )}
                     {service.providerName}
                     {isVerifiedVendor && <VerifiedBlueTick size="sm" />}
                   </Link>
