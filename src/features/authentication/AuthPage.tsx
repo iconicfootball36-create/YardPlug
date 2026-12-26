@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { MailCheck } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
@@ -18,6 +18,8 @@ export const AuthPage: React.FC = () => {
     resendVerification,
   } = useMarketplace();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const redirectTarget = searchParams.get('redirect') || '/profile';
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [name, setName] = useState('');
@@ -31,10 +33,10 @@ export const AuthPage: React.FC = () => {
     try {
       if (mode === 'login') {
         await signInWithEmail(email.trim(), password);
-        navigate('/profile');
+        navigate(redirectTarget);
       } else if (mode === 'register') {
         await registerWithEmail(name.trim(), email.trim(), password);
-        navigate('/profile');
+        navigate(redirectTarget);
       } else {
         await resetPassword(email.trim());
         setMode('login');
@@ -50,7 +52,7 @@ export const AuthPage: React.FC = () => {
     setBusy(true);
     try {
       await signInWithGoogle();
-      navigate('/profile');
+      navigate(redirectTarget);
     } catch {
       // toast already shown by context
     } finally {

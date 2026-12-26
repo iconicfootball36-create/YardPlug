@@ -58,6 +58,7 @@ import {
   Category,
   Conversation,
   DeviceToken,
+  FulfillmentType,
   NotificationCampaign,
   NotificationCategory,
   NotificationDeliveryLog,
@@ -65,6 +66,8 @@ import {
   NotificationPreferences,
   Order,
   OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
   Product,
   Promotion,
   PromotionStatus,
@@ -734,19 +737,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const loadStaticScoped = async () => {
       try {
-        const [orderSnap, bookSnap, prefSnap, interestSnap] = await Promise.all([
-          getDocs(query(collection(db, 'orders'), where('buyerUid', '==', uid), limit(40))),
-          getDocs(query(collection(db, 'bookings'), where('buyerUid', '==', uid), limit(40))),
+        const [prefSnap, interestSnap] = await Promise.all([
           getDoc(doc(db, 'notificationPreferences', uid)),
           getDoc(doc(db, 'userInterests', uid)),
         ]);
 
-        if (!orderSnap.empty) {
-          setOrders(orderSnap.docs.map((d) => ({ ...(d.data() as Order), id: d.id })));
-        }
-        if (!bookSnap.empty) {
-          setBookings(bookSnap.docs.map((d) => ({ ...(d.data() as Booking), id: d.id })));
-        }
         if (prefSnap.exists()) {
           const data = prefSnap.data() as Record<string, unknown>;
           const defaults = createDefaultNotificationPreferences(uid);
@@ -772,6 +767,121 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     };
     void loadStaticScoped();
+
+    // Real-time Orders listeners (buyer side + vendor side merged)
+    let buyerOrders: Order[] = [];
+    let vendorOrders: Order[] = [];
+    const mergeOrders = () => {
+      const map = new Map<string, Order>();
+      [...buyerOrders, ...vendorOrders].forEach((o) => map.set(o.id, o));
+      const merged = Array.from(map.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      setOrders(merged);
+    };
+
+    const mapOrder = (d: { id: string; data: () => Record<string, unknown> }): Order => {
+      const data = d.data();
+      return {
+        id: d.id,
+        buyerUid: String(data.buyerUid || ''),
+        vendorUid: String(data.vendorUid || ''),
+        storeId: String(data.storeId || ''),
+        storeName: String(data.storeName || 'Store'),
+        fulfillment: (data.fulfillment as FulfillmentType) || 'delivery',
+        deliveryAddress: data.deliveryAddress ? String(data.deliveryAddress) : undefined,
+        customerName: String(data.customerName || ''),
+        customerPhone: String(data.customerPhone || ''),
+        subtotalKobo: Number(data.subtotalKobo || 0),
+        deliveryFeeKobo: Number(data.deliveryFeeKobo || 0),
+        totalKobo: Number(data.totalKobo || 0),
+        paymentMethod: (data.paymentMethod as PaymentMethod) || 'flutterwave_pending',
+        paymentStatus: (data.paymentStatus as PaymentStatus) || 'unpaid',
+        status: (data.status as OrderStatus) || 'pending',
+        itemsCount: Number(data.itemsCount || 1),
+        itemsSummary: String(data.itemsSummary || ''),
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    };
+
+    const unsubBuyerOrders = onSnapshot(
+      query(collection(db, 'orders'), where('buyerUid', '==', uid), limit(60)),
+      (snap) => {
+        buyerOrders = snap.docs.map((d) => mapOrder(d as { id: string; data: () => Record<string, unknown> }));
+        mergeOrders();
+      },
+      (err) => {
+        console.warn('Buyer orders listener error:', err);
+      }
+    );
+
+    const unsubVendorOrders = onSnapshot(
+      query(collection(db, 'orders'), where('vendorUid', '==', uid), limit(60)),
+      (snap) => {
+        vendorOrders = snap.docs.map((d) => mapOrder(d as { id: string; data: () => Record<string, unknown> }));
+        mergeOrders();
+      },
+      (err) => {
+        console.warn('Vendor orders listener error:', err);
+      }
+    );
+
+    // Real-time Bookings listeners (buyer side + vendor side merged)
+    let buyerBookings: Booking[] = [];
+    let vendorBookings: Booking[] = [];
+    const mergeBookings = () => {
+      const map = new Map<string, Booking>();
+      [...buyerBookings, ...vendorBookings].forEach((b) => map.set(b.id, b));
+      const merged = Array.from(map.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      setBookings(merged);
+    };
+
+    const mapBooking = (d: { id: string; data: () => Record<string, unknown> }): Booking => {
+      const data = d.data();
+      return {
+        id: d.id,
+        buyerUid: String(data.buyerUid || ''),
+        vendorUid: String(data.vendorUid || ''),
+        storeId: String(data.storeId || ''),
+        serviceId: String(data.serviceId || ''),
+        serviceTitle: String(data.serviceTitle || ''),
+        providerName: String(data.providerName || ''),
+        customerName: String(data.customerName || ''),
+        customerPhone: String(data.customerPhone || ''),
+        appointmentSlot: String(data.appointmentSlot || ''),
+        note: data.note ? String(data.note) : undefined,
+        priceKobo: Number(data.priceKobo || 0),
+        paymentStatus: (data.paymentStatus as PaymentStatus) || 'unpaid',
+        status: (data.status as BookingStatus) || 'requested',
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    };
+
+    const unsubBuyerBookings = onSnapshot(
+      query(collection(db, 'bookings'), where('buyerUid', '==', uid), limit(60)),
+      (snap) => {
+        buyerBookings = snap.docs.map((d) => mapBooking(d as { id: string; data: () => Record<string, unknown> }));
+        mergeBookings();
+      },
+      (err) => {
+        console.warn('Buyer bookings listener error:', err);
+      }
+    );
+
+    const unsubVendorBookings = onSnapshot(
+      query(collection(db, 'bookings'), where('vendorUid', '==', uid), limit(60)),
+      (snap) => {
+        vendorBookings = snap.docs.map((d) => mapBooking(d as { id: string; data: () => Record<string, unknown> }));
+        mergeBookings();
+      },
+      (err) => {
+        console.warn('Vendor bookings listener error:', err);
+      }
+    );
 
     // Real-time Notifications listener with pagination (+ fallback if composite index isn't deployed yet)
     let cancelled = false;
@@ -1247,6 +1357,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       unsubTokens();
       unsubBuyerConvs();
       unsubVendorConvs();
+      unsubBuyerOrders();
+      unsubVendorOrders();
+      unsubBuyerBookings();
+      unsubVendorBookings();
       unsubPromos();
       unsubVerificationReqs();
       unsubVendorApps();
@@ -1723,9 +1837,15 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     async (
       payload: Omit<Order, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>
     ): Promise<Order> => {
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {}
+      }
+
       const id = createSafeId('ord');
       const now = new Date().toISOString();
-      const buyerUid = profile?.uid || 'guest_buyer';
+      const buyerUid = firebaseUser?.uid || profile?.uid || 'guest_buyer';
       const order: Order = {
         ...payload,
         id,
@@ -1735,18 +1855,73 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
+
       if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
-          await setDoc(doc(db, 'orders', id), {
-            ...order,
+          const batch = writeBatch(db);
+          const orderDocData: Record<string, unknown> = {
+            id,
+            buyerUid: firebaseUser.uid,
+            vendorUid: payload.vendorUid,
+            storeId: payload.storeId,
+            storeName: payload.storeName.slice(0, 100),
+            fulfillment: payload.fulfillment,
+            customerName: payload.customerName.slice(0, 100),
+            customerPhone: payload.customerPhone.slice(0, 32),
+            subtotalKobo: payload.subtotalKobo,
+            deliveryFeeKobo: payload.deliveryFeeKobo,
+            totalKobo: payload.totalKobo,
+            paymentMethod: payload.paymentMethod,
+            paymentStatus: payload.paymentMethod === 'pay_on_pickup' ? 'unpaid' : 'pending_verification',
+            status: 'pending',
+            itemsCount: Math.max(1, payload.itemsCount),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
+          };
+          if (payload.deliveryAddress) {
+            orderDocData.deliveryAddress = payload.deliveryAddress.slice(0, 240);
+          }
+          if (payload.itemsSummary) {
+            orderDocData.itemsSummary = payload.itemsSummary.slice(0, 390);
+          }
+          batch.set(doc(db, 'orders', id), orderDocData);
+
+          // Real-time notification for the vendor/seller in Firestore
+          if (payload.vendorUid) {
+            const vendorNotifId = createSafeId('notif');
+            batch.set(doc(db, 'notifications', vendorNotifId), {
+              id: vendorNotifId,
+              userId: payload.vendorUid,
+              type: 'order_new',
+              category: 'orders',
+              title: `New order #${id.slice(-6).toUpperCase()}`.slice(0, 120),
+              body: `${payload.customerName} ordered from ${payload.storeName} (${payload.itemsSummary ? payload.itemsSummary.slice(0, 180) : `${payload.itemsCount} items`}). Total: ₦${(payload.totalKobo / 100).toLocaleString()}.`.slice(0, 300),
+              actionUrl: '/sell',
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          // Real-time notification for the buyer in Firestore
+          const buyerNotifId = createSafeId('notif');
+          batch.set(doc(db, 'notifications', buyerNotifId), {
+            id: buyerNotifId,
+            userId: firebaseUser.uid,
+            type: 'order_received',
+            category: 'orders',
+            title: `Order #${id.slice(-6).toUpperCase()} placed`.slice(0, 120),
+            body: `Waiting for ${payload.storeName} to confirm. Payment: ${order.paymentStatus.replace('_', ' ')}.`.slice(0, 300),
+            actionUrl: '/orders',
+            read: false,
+            createdAt: serverTimestamp(),
           });
+
+          await batch.commit();
         } catch (err) {
           console.warn('Order saved locally for preview because store/owner is seed-only:', err);
         }
       }
-      setOrders((prev) => [order, ...prev]);
+      setOrders((prev) => [order, ...prev.filter((o) => o.id !== id)]);
       setCart([]);
       setNotifications((prev) => [
         {
@@ -1769,9 +1944,27 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const updateOrderStatus = useCallback(
     async (orderId: string, status: OrderStatus) => {
+      const order = orders.find((o) => o.id === orderId);
       if (firebaseUser && !isDemoMode) {
         try {
-          await updateDoc(doc(db, 'orders', orderId), { status, updatedAt: serverTimestamp() });
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'orders', orderId), { status, updatedAt: serverTimestamp() });
+
+          if (order && order.buyerUid && order.buyerUid !== firebaseUser.uid) {
+            const notifId = createSafeId('notif');
+            batch.set(doc(db, 'notifications', notifId), {
+              id: notifId,
+              userId: order.buyerUid,
+              type: `order_${status}`.slice(0, 64),
+              category: 'orders',
+              title: `Order #${orderId.slice(-6).toUpperCase()} ${status}`.slice(0, 120),
+              body: `Your order from ${order.storeName} is now marked as "${status}".`.slice(0, 300),
+              actionUrl: '/orders',
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
         } catch (err) {
           console.warn('Order status updated in local state only:', err);
         }
@@ -1798,16 +1991,22 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       pushToast('Order updated', `Status set to ${status}.`, 'success');
     },
-    [firebaseUser, isDemoMode, profile?.uid, pushToast]
+    [firebaseUser, isDemoMode, orders, profile?.uid, pushToast]
   );
 
   const createBooking = useCallback(
     async (
       payload: Omit<Booking, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>
     ): Promise<Booking> => {
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {}
+      }
+
       const id = createSafeId('bkg');
       const now = new Date().toISOString();
-      const buyerUid = profile?.uid || 'guest_buyer';
+      const buyerUid = firebaseUser?.uid || profile?.uid || 'guest_buyer';
       const booking: Booking = {
         ...payload,
         id,
@@ -1817,18 +2016,68 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
+
       if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
-          await setDoc(doc(db, 'bookings', id), {
-            ...booking,
+          const batch = writeBatch(db);
+          const bookingDocData: Record<string, unknown> = {
+            id,
+            buyerUid: firebaseUser.uid,
+            vendorUid: payload.vendorUid,
+            storeId: payload.storeId,
+            serviceId: payload.serviceId,
+            serviceTitle: payload.serviceTitle.slice(0, 120),
+            providerName: payload.providerName.slice(0, 100),
+            customerName: payload.customerName.slice(0, 100),
+            customerPhone: payload.customerPhone.slice(0, 32),
+            appointmentSlot: payload.appointmentSlot.slice(0, 80),
+            priceKobo: payload.priceKobo,
+            paymentStatus: 'unpaid',
+            status: 'requested',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
+          };
+          if (payload.note) {
+            bookingDocData.note = payload.note.slice(0, 280);
+          }
+          batch.set(doc(db, 'bookings', id), bookingDocData);
+
+          // Real-time notification for the vendor in Firestore
+          if (payload.vendorUid) {
+            const vendorNotifId = createSafeId('notif');
+            batch.set(doc(db, 'notifications', vendorNotifId), {
+              id: vendorNotifId,
+              userId: payload.vendorUid,
+              type: 'booking_requested',
+              category: 'bookings',
+              title: `New booking: ${payload.serviceTitle}`.slice(0, 120),
+              body: `${payload.customerName} requested a booking for ${payload.appointmentSlot}.`.slice(0, 300),
+              actionUrl: '/sell',
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          // Real-time notification for the buyer in Firestore
+          const buyerNotifId = createSafeId('notif');
+          batch.set(doc(db, 'notifications', buyerNotifId), {
+            id: buyerNotifId,
+            userId: firebaseUser.uid,
+            type: 'booking_requested',
+            category: 'bookings',
+            title: `Booking requested: ${payload.serviceTitle}`.slice(0, 120),
+            body: `Sent to ${payload.providerName} for ${payload.appointmentSlot}.`.slice(0, 300),
+            actionUrl: '/bookings',
+            read: false,
+            createdAt: serverTimestamp(),
           });
+
+          await batch.commit();
         } catch (err) {
           console.warn('Booking stored locally because seed provider is preview-only:', err);
         }
       }
-      setBookings((prev) => [booking, ...prev]);
+      setBookings((prev) => [booking, ...prev.filter((b) => b.id !== id)]);
       setNotifications((prev) => [
         {
           id: createSafeId('notif'),
@@ -1851,9 +2100,26 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const updateBookingStatus = useCallback(
     async (bookingId: string, status: BookingStatus) => {
+      const booking = bookings.find((b) => b.id === bookingId);
       if (firebaseUser && !isDemoMode) {
         try {
-          await updateDoc(doc(db, 'bookings', bookingId), { status, updatedAt: serverTimestamp() });
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'bookings', bookingId), { status, updatedAt: serverTimestamp() });
+          if (booking && booking.buyerUid && booking.buyerUid !== firebaseUser.uid) {
+            const notifId = createSafeId('notif');
+            batch.set(doc(db, 'notifications', notifId), {
+              id: notifId,
+              userId: booking.buyerUid,
+              type: `booking_${status}`.slice(0, 64),
+              category: 'bookings',
+              title: `Booking ${status}: ${booking.serviceTitle}`.slice(0, 120),
+              body: `Your booking with ${booking.providerName} is now "${status}".`.slice(0, 300),
+              actionUrl: '/bookings',
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
         } catch (err) {
           console.warn('Booking status updated locally:', err);
         }
@@ -1880,7 +2146,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       pushToast('Booking updated', `Status set to ${status}.`, 'success');
     },
-    [firebaseUser, isDemoMode, profile?.uid, pushToast]
+    [bookings, firebaseUser, isDemoMode, profile?.uid, pushToast]
   );
 
   // Vendor Onboarding & Management

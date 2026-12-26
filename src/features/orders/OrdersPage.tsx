@@ -6,11 +6,12 @@ import { EmptyState } from '../../components/EmptyState';
 import { formatDateUTC, formatNaira } from '../../utils/format';
 
 export const OrdersPage: React.FC = () => {
-  const { orders, updateOrderStatus } = useMarketplace();
+  const { orders, profile, updateOrderStatus } = useMarketplace();
   const navigate = useNavigate();
   const [filter, setFilter] = useState<'active' | 'history'>('active');
 
-  const filtered = orders.filter((o) => {
+  const buyerOrders = profile ? orders.filter((o) => o.buyerUid === profile.uid) : orders;
+  const filtered = buyerOrders.filter((o) => {
     const terminal = ['completed', 'cancelled', 'rejected'].includes(o.status);
     return filter === 'active' ? !terminal : terminal;
   });

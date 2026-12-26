@@ -8,7 +8,17 @@ import { FulfillmentType, PaymentMethod } from '../../types/marketplace';
 import { DELIVERY_FEE_KOBO, formatNaira } from '../../utils/format';
 
 export const CheckoutPage: React.FC = () => {
-  const { cart, cartStoreName, cartSubtotalKobo, profile, placeOrder, pushToast } = useMarketplace();
+  const {
+    cart,
+    cartStoreName,
+    cartSubtotalKobo,
+    profile,
+    firebaseUser,
+    isDemoMode,
+    resendVerification,
+    placeOrder,
+    pushToast,
+  } = useMarketplace();
   const navigate = useNavigate();
   const [params] = useSearchParams();
 
@@ -80,6 +90,22 @@ export const CheckoutPage: React.FC = () => {
       return;
     }
 
+    if (!isDemoMode && !firebaseUser) {
+      pushToast('Sign in required', 'Please sign in to place your order with verified stores.', 'warning');
+      navigate('/auth?redirect=/checkout');
+      return;
+    }
+
+    if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+      try {
+        await firebaseUser.reload();
+      } catch {}
+      if (!firebaseUser.emailVerified) {
+        pushToast('Verification required', 'Please verify your email before confirming your order.', 'warning');
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const itemsSummary = cart
@@ -117,7 +143,7 @@ export const CheckoutPage: React.FC = () => {
       }
 
       setOrderDoneId(order.id);
-      pushToast('Order logged', 'No fake payment was charged or marked verified.', 'info');
+      pushToast('Order logged', 'Order sent directly to the vendor with live notifications.', 'success');
     } finally {
       setSubmitting(false);
     }
@@ -131,6 +157,65 @@ export const CheckoutPage: React.FC = () => {
           Store: <strong className="text-[#172C35]">{cartStoreName}</strong>
         </p>
       </div>
+
+      {!firebaseUser && !isDemoMode && (
+        <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-sm text-blue-950">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="w-5 h-5 text-[#2457D6] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Sign in to complete order</p>
+              <p className="text-xs text-blue-800">
+                Sign in with email verification so the seller receives your order and you can track real-time handover updates.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/auth?redirect=/checkout"
+            className="min-h-[38px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-bold inline-flex items-center justify-center shrink-0 hover:bg-[#1B46B3]"
+          >
+            Sign in
+          </Link>
+        </div>
+      )}
+
+      {firebaseUser && !firebaseUser.emailVerified && !isDemoMode && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-sm text-amber-950">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Email verification required</p>
+              <p className="text-xs text-amber-800">
+                Check {firebaseUser.email} to verify before submitting this order to the vendor.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                await resendVerification();
+              }}
+              className="min-h-[36px] px-3 rounded-lg border border-amber-300 text-xs font-semibold hover:bg-amber-100"
+            >
+              Resend email
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await firebaseUser.reload();
+                if (firebaseUser.emailVerified) {
+                  pushToast('Verified!', 'Your email is confirmed. You can now place your order.', 'success');
+                } else {
+                  pushToast('Not verified yet', 'Please click the link in your email first, then tap refresh.', 'info');
+                }
+              }}
+              className="min-h-[36px] px-3 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700"
+            >
+              Refresh
+            </button>
+          </div>
+        </div>
+      )}
 
       <form onSubmit={handleConfirm} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-7 space-y-5">
@@ -321,7 +406,13 @@ export const CheckoutPage: React.FC = () => {
             disabled={submitting}
             className="w-full min-h-[48px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors disabled:opacity-50"
           >
-            {submitting ? 'Submitting order…' : 'Confirm order'}
+            {submitting
+              ? 'Submitting order…'
+              : !firebaseUser && !isDemoMode
+                ? 'Sign in to confirm order'
+                : firebaseUser && !firebaseUser.emailVerified && !isDemoMode
+                  ? 'Verify email to confirm order'
+                  : 'Confirm order'}
           </button>
         </aside>
       </form>

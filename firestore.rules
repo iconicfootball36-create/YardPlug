@@ -792,7 +792,16 @@ service cloud.firestore {
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isValidId(notificationId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isAdmin() && isValidId(notificationId) && isValidNotification(incoming(), notificationId) && incoming().createdAt == request.time;
+      allow create: if isVerified() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming(), notificationId) &&
+        incoming().read == false &&
+        incoming().createdAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().userId == request.auth.uid ||
+          incoming().category in ['orders', 'bookings', 'messages', 'updates']
+        );
       allow update: if isSignedIn() &&
         isValidId(notificationId) &&
         isValidNotification(incoming(), notificationId) &&

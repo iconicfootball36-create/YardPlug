@@ -7,12 +7,13 @@ import { BookingStatus } from '../../types/marketplace';
 import { formatDateUTC, formatNaira } from '../../utils/format';
 
 export const BookingsPage: React.FC = () => {
-  const { bookings, updateBookingStatus } = useMarketplace();
+  const { bookings, profile, updateBookingStatus } = useMarketplace();
   const navigate = useNavigate();
   const [filter, setFilter] = useState<'all' | BookingStatus>('all');
 
+  const buyerBookings = profile ? bookings.filter((b) => b.buyerUid === profile.uid) : bookings;
   const filtered =
-    filter === 'all' ? bookings : bookings.filter((b) => b.status === filter);
+    filter === 'all' ? buyerBookings : buyerBookings.filter((b) => b.status === filter);
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6">

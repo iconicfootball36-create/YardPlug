@@ -1362,8 +1362,12 @@ export const SellPage: React.FC = () => {
   if (!myStore) return null;
   const myProducts = products.filter((p) => p.storeId === myStore.id);
   const myServices = services.filter((s) => s.storeId === myStore.id);
-  const myOrders = orders.filter((o) => o.storeId === myStore.id);
-  const myBookings = bookings.filter((b) => b.storeId === myStore.id);
+  const myOrders = orders.filter(
+    (o) => o.storeId === myStore.id || (profile && o.vendorUid === profile.uid)
+  );
+  const myBookings = bookings.filter(
+    (b) => b.storeId === myStore.id || (profile && b.vendorUid === profile.uid)
+  );
   const totalSalesKobo = myOrders
     .filter((o) => o.status !== 'cancelled' && o.status !== 'rejected')
     .reduce((acc, o) => acc + o.totalKobo, 0);
@@ -2250,14 +2254,34 @@ export const SellPage: React.FC = () => {
           ) : (
             myOrders.map((order) => (
               <div key={order.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <p className="text-sm font-bold text-[#172C35]">
-                    {order.customerName} · {formatNaira(order.totalKobo)}
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-bold text-[#172C35]">
+                      {order.customerName}
+                    </p>
+                    <span className="text-xs text-slate-500 font-mono">
+                      #{order.id.slice(-6).toUpperCase()}
+                    </span>
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 capitalize font-medium">
+                      {order.fulfillment}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Phone: <a href={`tel:${order.customerPhone}`} className="text-[#2457D6] font-semibold hover:underline">{order.customerPhone}</a>
+                    {order.deliveryAddress ? ` · Deliver to: ${order.deliveryAddress}` : ''}
                   </p>
-                  <p className="text-xs text-slate-600 mt-0.5">{order.itemsSummary}</p>
-                  <p className="text-xs font-semibold capitalize text-[#2457D6] mt-1">
-                    Status: {order.status}
-                  </p>
+                  <p className="text-xs text-slate-700 font-medium">{order.itemsSummary}</p>
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
+                    <span className="text-sm font-extrabold text-[#172C35] tabular-nums">
+                      {formatNaira(order.totalKobo)}
+                    </span>
+                    <span className="font-semibold capitalize text-[#2457D6]">
+                      Status: {order.status}
+                    </span>
+                    <span className="text-slate-400">
+                      Payment: {order.paymentStatus.replace('_', ' ')}
+                    </span>
+                  </div>
                 </div>
                 {order.status === 'pending' && (
                   <div className="flex gap-2">
