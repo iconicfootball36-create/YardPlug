@@ -7,7 +7,7 @@
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "email": { "type": "string", "maxLength": 160, "description": "Account email address (may be empty for phone-only sign-in)" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
         "phone": { "type": "string", "maxLength": 32 },
         "location": { "type": "string", "maxLength": 120 },
         "avatarUrl": { "type": "string", "maxLength": 500 },

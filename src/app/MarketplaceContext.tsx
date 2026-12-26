@@ -1,14 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ConfirmationResult,
-  RecaptchaVerifier,
   User,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPhoneNumber,
   signInWithPopup,
   signOut,
   updateProfile,
@@ -133,25 +130,6 @@ function buildWelcomeNotification(readIds: Set<string>): AppNotification {
   };
 }
 
-function isVerifiedUser(user: User | null): boolean {
-  return Boolean(user && (user.emailVerified || (user.phoneNumber && user.phoneNumber.length >= 7)));
-}
-
-function normalizePhoneNumber(raw: string): string {
-  const cleaned = raw.replace(/[\s\-().]/g, '');
-  if (!cleaned) return '';
-  if (cleaned.startsWith('+')) return cleaned;
-  if (cleaned.startsWith('00')) return `+${cleaned.slice(2)}`;
-  // Default Nigerian local numbers (e.g., 08031234567 -> +2348031234567)
-  if (cleaned.startsWith('0') && cleaned.length === 11) {
-    return `+234${cleaned.slice(1)}`;
-  }
-  if (cleaned.startsWith('234') && cleaned.length === 13) {
-    return `+${cleaned}`;
-  }
-  return cleaned;
-}
-
 function getFriendlyAuthError(err: unknown, fallback: string): string {
   const code = (err as { code?: string })?.code || '';
   switch (code) {
@@ -165,22 +143,10 @@ function getFriendlyAuthError(err: unknown, fallback: string): string {
       return 'An account already exists with this email. Sign in instead.';
     case 'auth/weak-password':
       return 'Please choose a password with at least 6 characters.';
-    case 'auth/invalid-phone-number':
-      return 'Enter a valid phone number (for example, 0803 123 4567 or +2348031234567).';
-    case 'auth/invalid-verification-code':
-      return 'That verification code is incorrect. Please check the SMS and try again.';
-    case 'auth/code-expired':
-      return 'That verification code expired. Tap Resend code to get a new one.';
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a few minutes before trying again.';
-    case 'auth/captcha-check-failed':
-      return 'Security verification failed. Refresh the page and try again.';
     case 'auth/unauthorized-domain':
       return 'Add this domain to Firebase Authentication → Settings → Authorized domains.';
-    case 'auth/billing-not-enabled':
-      return 'SMS sign-in requires Firebase Blaze billing (or a test phone number in Firebase Console).';
-    case 'auth/quota-exceeded':
-      return 'Daily SMS quota exceeded. Please try again later or use Google or Email sign-in.';
     case 'auth/operation-not-allowed':
       return 'This sign-in method is not enabled in Firebase Authentication.';
     case 'auth/popup-closed-by-user':
@@ -208,9 +174,6 @@ interface MarketplaceContextValue {
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   resendVerification: () => Promise<void>;
-  sendPhoneCode: (phoneNumber: string) => Promise<string>;
-  verifyPhoneCode: (code: string) => Promise<void>;
-  clearPhoneVerification: () => void;
   logout: () => Promise<void>;
   enableDemoMode: (role: 'buyer' | 'vendor' | 'admin') => void;
   updateUserProfile: (patch: { displayName: string; phone?: string; location?: string }) => Promise<void>;
@@ -388,10 +351,6 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const dismissedNotifIdsRef = useRef<Set<string>>(new Set(readIdList(DISMISSED_NOTIF_KEY)));
   const readNotifIdsRef = useRef<Set<string>>(new Set(readIdList(READ_NOTIF_KEY)));
   const firestoreNotifIdsRef = useRef<Set<string>>(new Set());
-  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
-  const recaptchaWidgetIdRef = useRef<number | null>(null);
-  const recaptchaNeedsResetRef = useRef<boolean>(false);
-  const confirmationResultRef = useRef<ConfirmationResult | null>(null);
 
   const [notifications, setNotifications] = useState<AppNotification[]>(() => {
     const dismissed = new Set(readIdList(DISMISSED_NOTIF_KEY));
@@ -972,28 +931,6 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, []);
 
   // Auth actions
-  const resetRecaptchaWidget = useCallback(() => {
-    const widgetId = recaptchaWidgetIdRef.current;
-    const grecaptcha = (
-      window as unknown as { grecaptcha?: { reset?: (id?: number) => void } }
-    ).grecaptcha;
-    if (widgetId !== null && typeof grecaptcha?.reset === 'function') {
-      try {
-        grecaptcha.reset(widgetId);
-      } catch {
-        // ignore if widget is not currently resettable
-      }
-    }
-  }, []);
-
-  const clearPhoneVerification = useCallback(() => {
-    confirmationResultRef.current = null;
-    // Defer resetting the reCAPTCHA widget until the next SMS request so
-    // Google's async recaptcha__en.js callbacks never hit a nulled DOM node.
-    if (recaptchaVerifierRef.current) {
-      recaptchaNeedsResetRef.current = true;
-    }
-  }, []);
 
   const signInWithGoogle = useCallback(async () => {
     try {
@@ -1080,83 +1017,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, [pushToast]);
 
-  const sendPhoneCode = useCallback(
-    async (rawPhoneNumber: string): Promise<string> => {
-      const formatted = normalizePhoneNumber(rawPhoneNumber);
-      if (!/^\+[1-9]\d{6,14}$/.test(formatted)) {
-        const msg = 'Enter a valid phone number (for example, 0803 123 4567 or +2348031234567).';
-        pushToast('Invalid phone number', msg, 'error');
-        throw new Error(msg);
-      }
-      try {
-        let verifier = recaptchaVerifierRef.current;
-        if (!verifier) {
-          let host = document.getElementById('yardplug-recaptcha-host');
-          if (!host) {
-            host = document.createElement('div');
-            host.id = 'yardplug-recaptcha-host';
-            document.body.appendChild(host);
-          }
-          const mountNode = document.createElement('div');
-          host.appendChild(mountNode);
-          verifier = new RecaptchaVerifier(auth, mountNode, {
-            size: 'invisible',
-            'expired-callback': () => {
-              recaptchaNeedsResetRef.current = true;
-            },
-          });
-          const widgetId = await verifier.render();
-          recaptchaVerifierRef.current = verifier;
-          recaptchaWidgetIdRef.current = widgetId;
-          recaptchaNeedsResetRef.current = false;
-        } else if (recaptchaNeedsResetRef.current) {
-          resetRecaptchaWidget();
-          recaptchaNeedsResetRef.current = false;
-          await new Promise((resolve) => window.setTimeout(resolve, 100));
-        }
-        const result = await signInWithPhoneNumber(auth, formatted, verifier);
-        confirmationResultRef.current = result;
-        pushToast('Code sent', `We sent a 6-digit SMS code to ${formatted}.`, 'success');
-        return formatted;
-      } catch (err) {
-        recaptchaNeedsResetRef.current = true;
-        pushToast(
-          'Could not send SMS code',
-          getFriendlyAuthError(err, 'Please check the phone number and try again.'),
-          'error'
-        );
-        throw err;
-      }
-    },
-    [pushToast, resetRecaptchaWidget]
-  );
-
-  const verifyPhoneCode = useCallback(
-    async (code: string) => {
-      const confirmation = confirmationResultRef.current;
-      if (!confirmation) {
-        const msg = 'Request a verification code first.';
-        pushToast('No active code', msg, 'error');
-        throw new Error(msg);
-      }
-      try {
-        await confirmation.confirm(code.trim());
-        clearPhoneVerification();
-        pushToast('Signed in', 'Your phone number has been verified.', 'success');
-      } catch (err) {
-        pushToast(
-          'Verification failed',
-          getFriendlyAuthError(err, 'Check the 6-digit code and try again.'),
-          'error'
-        );
-        throw err;
-      }
-    },
-    [clearPhoneVerification, pushToast]
-  );
-
   const logout = useCallback(async () => {
-    clearPhoneVerification();
     setIsDemoMode(false);
     setIsAdminFlag(false);
     setProfile(null);
@@ -1402,7 +1263,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         comment: comment.trim().slice(0, 600),
         createdAt: now,
       };
-      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
           await setDoc(doc(db, 'reviews', id), {
             ...review,
@@ -1517,7 +1378,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
           await setDoc(doc(db, 'orders', id), {
             ...order,
@@ -1599,7 +1460,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
           await setDoc(doc(db, 'bookings', id), {
             ...booking,
@@ -1708,7 +1569,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
           await setDoc(doc(db, 'vendorApplications', id), {
             ...application,
@@ -1751,7 +1612,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
           await setDoc(doc(db, 'products', id), {
             ...product,
@@ -1817,7 +1678,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
           await setDoc(doc(db, 'services', id), {
             ...service,
@@ -2280,7 +2141,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
           await setDoc(doc(db, 'conversations', convId), {
             ...conv,
@@ -2396,7 +2257,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         createdAt: now,
         updatedAt: now,
       };
-      if (isVerifiedUser(firebaseUser) && !isDemoMode) {
+      if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         await setDoc(doc(db, 'promotions', id), {
           ...promo,
           createdAt: serverTimestamp(),
@@ -2588,9 +2449,6 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     registerWithEmail,
     resetPassword,
     resendVerification,
-    sendPhoneCode,
-    verifyPhoneCode,
-    clearPhoneVerification,
     logout,
     enableDemoMode,
     updateUserProfile,

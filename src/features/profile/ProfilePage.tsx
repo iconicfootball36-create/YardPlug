@@ -368,7 +368,7 @@ export const ProfilePage: React.FC = () => {
             <strong className="text-[#172C35]">support@yardplug.ng</strong>.
           </p>
           <p>
-            You can sign in to YardPlug using Google, Email/Password, or Phone number (SMS code). All accounts sync securely with Firestore.
+            You can sign in to YardPlug using Google or Email/Password. All accounts sync securely with Firestore.
           </p>
           <div className="pt-2">
             <button

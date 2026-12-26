@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Mail, MailCheck, Phone } from 'lucide-react';
+import { MailCheck } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { YardPlugLogo } from '../../components/YardPlugLogo';
 
 type AuthMode = 'login' | 'register' | 'forgot';
-type AuthMethod = 'email' | 'phone';
 
 export const AuthPage: React.FC = () => {
   const {
@@ -15,27 +14,14 @@ export const AuthPage: React.FC = () => {
     registerWithEmail,
     resetPassword,
     resendVerification,
-    sendPhoneCode,
-    verifyPhoneCode,
-    clearPhoneVerification,
   } = useMarketplace();
   const navigate = useNavigate();
 
-  const [method, setMethod] = useState<AuthMethod>('email');
   const [mode, setMode] = useState<AuthMode>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [phoneInput, setPhoneInput] = useState('');
-  const [sentToPhone, setSentToPhone] = useState<string | null>(null);
-  const [otpCode, setOtpCode] = useState('');
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    return () => {
-      clearPhoneVerification();
-    };
-  }, [clearPhoneVerification]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,46 +44,6 @@ export const AuthPage: React.FC = () => {
     }
   };
 
-  const handleSendPhoneCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      const normalized = await sendPhoneCode(phoneInput.trim());
-      setSentToPhone(normalized);
-      setOtpCode('');
-    } catch {
-      // toast already shown by context
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleResendPhoneCode = async () => {
-    if (!sentToPhone) return;
-    setBusy(true);
-    try {
-      await sendPhoneCode(sentToPhone);
-      setOtpCode('');
-    } catch {
-      // toast already shown by context
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyPhoneCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await verifyPhoneCode(otpCode);
-      navigate('/profile');
-    } catch {
-      // toast already shown by context
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleGoogle = async () => {
     setBusy(true);
     try {
@@ -110,15 +56,6 @@ export const AuthPage: React.FC = () => {
     }
   };
 
-  const switchMethod = (next: AuthMethod) => {
-    setMethod(next);
-    if (next === 'email') {
-      clearPhoneVerification();
-      setSentToPhone(null);
-      setOtpCode('');
-    }
-  };
-
   return (
     <div className="max-w-md mx-auto px-4 pt-6 sm:pt-12 space-y-6">
       <div className="text-center space-y-2">
@@ -126,15 +63,11 @@ export const AuthPage: React.FC = () => {
           <YardPlugLogo size="lg" />
         </div>
         <h1 className="text-2xl font-extrabold text-[#172C35] pt-2">
-          {method === 'phone'
-            ? sentToPhone
-              ? 'Enter verification code'
-              : 'Sign in with phone'
-            : mode === 'login'
-              ? 'Welcome back'
-              : mode === 'register'
-                ? 'Create your account'
-                : 'Reset your password'}
+          {mode === 'login'
+            ? 'Welcome back'
+            : mode === 'register'
+              ? 'Create your account'
+              : 'Reset your password'}
         </h1>
         <p className="text-sm text-slate-600">
           One account to shop products and sell or offer services on YardPlug.
@@ -188,204 +121,90 @@ export const AuthPage: React.FC = () => {
 
         <div className="relative text-center">
           <span className="border-t border-slate-200 absolute inset-x-0 top-1/2" />
-          <span className="relative bg-white px-3 text-xs text-slate-500">or continue with</span>
+          <span className="relative bg-white px-3 text-xs text-slate-500">or use email</span>
         </div>
 
-        {/* Email / Phone Switcher */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F5F7FA] border border-slate-200">
-          <button
-            type="button"
-            onClick={() => switchMethod('email')}
-            className={`min-h-[38px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-              method === 'email'
-                ? 'bg-white text-[#172C35] shadow-sm border border-slate-200/80'
-                : 'text-slate-600 hover:text-[#172C35]'
-            }`}
-          >
-            <Mail className="w-3.5 h-3.5" />
-            Email
-          </button>
-          <button
-            type="button"
-            onClick={() => switchMethod('phone')}
-            className={`min-h-[38px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-              method === 'phone'
-                ? 'bg-white text-[#172C35] shadow-sm border border-slate-200/80'
-                : 'text-slate-600 hover:text-[#172C35]'
-            }`}
-          >
-            <Phone className="w-3.5 h-3.5" />
-            Phone
-          </button>
-        </div>
-
-        {method === 'email' ? (
-          <>
-            <form onSubmit={handleSubmit} className="space-y-3.5">
-              {mode === 'register' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="auth-name">
-                    Full name
-                  </label>
-                  <input
-                    id="auth-name"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g., Aisha Bello"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="auth-email">
-                  Email address
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
-                />
-              </div>
-
-              {mode !== 'forgot' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="auth-pass">
-                    Password
-                  </label>
-                  <input
-                    id="auth-pass"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
-                  />
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full min-h-[46px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors disabled:opacity-50"
-              >
-                {busy
-                  ? 'Please wait...'
-                  : mode === 'login'
-                    ? 'Sign in'
-                    : mode === 'register'
-                      ? 'Create account'
-                      : 'Send reset link'}
-              </button>
-            </form>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-600 pt-1">
-              {mode === 'login' ? (
-                <>
-                  <button type="button" onClick={() => setMode('forgot')} className="hover:text-[#2457D6]">
-                    Forgot password?
-                  </button>
-                  <button type="button" onClick={() => setMode('register')} className="text-[#2457D6] font-semibold">
-                    Create account
-                  </button>
-                </>
-              ) : (
-                <button type="button" onClick={() => setMode('login')} className="text-[#2457D6] font-semibold">
-                  Back to sign in
-                </button>
-              )}
-            </div>
-          </>
-        ) : !sentToPhone ? (
-          <form onSubmit={handleSendPhoneCode} className="space-y-3.5">
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          {mode === 'register' && (
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="auth-phone">
-                Phone number
+              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="auth-name">
+                Full name
               </label>
               <input
-                id="auth-phone"
-                type="tel"
+                id="auth-name"
                 required
-                value={phoneInput}
-                onChange={(e) => setPhoneInput(e.target.value)}
-                placeholder="0803 123 4567 or +2348031234567"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g., Aisha Bello"
                 className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
               />
-              <p className="text-[11px] text-slate-500 mt-1.5">
-                Nigerian numbers starting with 0 are formatted automatically as +234.
-              </p>
             </div>
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full min-h-[46px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors disabled:opacity-50"
-            >
-              {busy ? 'Sending code...' : 'Send SMS code'}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={handleVerifyPhoneCode} className="space-y-3.5">
-            <p className="text-xs text-slate-600">
-              Enter the 6-digit code sent to <strong className="text-[#172C35]">{sentToPhone}</strong>.
-            </p>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="auth-email">
+              Email address
+            </label>
+            <input
+              id="auth-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+            />
+          </div>
+
+          {mode !== 'forgot' && (
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="auth-otp">
-                Verification code
+              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="auth-pass">
+                Password
               </label>
               <input
-                id="auth-otp"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
+                id="auth-pass"
+                type="password"
                 required
                 minLength={6}
-                maxLength={6}
-                pattern="\d{6}"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="123456"
-                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-200 text-center text-lg font-bold tracking-[0.3em] tabular-nums focus:border-[#2457D6] focus:outline-none"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 6 characters"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
               />
             </div>
-            <button
-              type="submit"
-              disabled={busy || otpCode.length < 6}
-              className="w-full min-h-[46px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors disabled:opacity-50"
-            >
-              {busy ? 'Verifying...' : 'Verify & sign in'}
-            </button>
-            <div className="flex items-center justify-between text-xs font-medium text-slate-600 pt-1">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  clearPhoneVerification();
-                  setSentToPhone(null);
-                  setOtpCode('');
-                }}
-                className="hover:text-[#2457D6] disabled:opacity-50"
-              >
-                Change number
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleResendPhoneCode()}
-                className="text-[#2457D6] font-semibold disabled:opacity-50"
-              >
-                Resend code
-              </button>
-            </div>
-          </form>
-        )}
+          )}
 
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full min-h-[46px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors disabled:opacity-50"
+          >
+            {busy
+              ? 'Please wait...'
+              : mode === 'login'
+                ? 'Sign in'
+                : mode === 'register'
+                  ? 'Create account'
+                  : 'Send reset link'}
+          </button>
+        </form>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-600 pt-1">
+          {mode === 'login' ? (
+            <>
+              <button type="button" onClick={() => setMode('forgot')} className="hover:text-[#2457D6]">
+                Forgot password?
+              </button>
+              <button type="button" onClick={() => setMode('register')} className="text-[#2457D6] font-semibold">
+                Create account
+              </button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setMode('login')} className="text-[#2457D6] font-semibold">
+              Back to sign in
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
