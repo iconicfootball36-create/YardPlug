@@ -40,6 +40,7 @@ import {
   PushCapability,
   checkPushCapability,
   detectDevicePlatform,
+  isQuietHoursActive,
   requestPushPermissionAndGetToken,
   showDeviceNotification,
   subscribeForegroundMessages,
@@ -56,9 +57,11 @@ import {
   CampaignAudience,
   CartItem,
   Category,
+  CheckoutWaitlistEntry,
   Conversation,
   DeviceToken,
   FulfillmentType,
+  ListingPackage,
   NotificationCampaign,
   NotificationCategory,
   NotificationDeliveryLog,
@@ -77,6 +80,7 @@ import {
   Store,
   ToastMessage,
   UserInterests,
+  UserPresence,
   UserProfile,
   VendorApplication,
   VendorApplicationStatus,
@@ -86,8 +90,9 @@ import {
   VerificationRequest,
   VerificationRequestStatus,
 } from '../types/marketplace';
-import { BLUE_TICK_FEE_KOBO, createSafeId } from '../utils/format';
+import { BLUE_TICK_FEE_KOBO, createSafeId, formatNaira } from '../utils/format';
 import { toIsoString } from '../utils/time';
+import { cleanWhatsAppNumber, isValidWhatsAppNumber } from '../utils/whatsapp';
 
 const CART_KEY = 'yardplug_cart_v1';
 const LOC_KEY = 'yardplug_location_v1';
@@ -218,6 +223,7 @@ interface MarketplaceContextValue {
   markAllNotificationsRead: () => Promise<void>;
   deleteNotification: (id: string) => Promise<void>;
   clearAllNotifications: () => Promise<void>;
+  sendTestNotification: () => Promise<void>;
   notificationPrefs: NotificationPreferences;
   updateNotificationPreferences: (patch: Partial<NotificationPreferences>) => Promise<void>;
   resetNotificationPreferences: () => Promise<void>;
@@ -236,6 +242,8 @@ interface MarketplaceContextValue {
   conversations: Conversation[];
   conversationsLoading: boolean;
   unreadMessagesCount: number;
+  myPresence: UserPresence | null;
+  reportPresence: (isOnline: boolean, force?: boolean) => Promise<void>;
   startOrOpenConversation: (input: {
     storeId: string;
     vendorUid: string;
@@ -254,6 +262,19 @@ interface MarketplaceContextValue {
   promotions: Promotion[];
   submitPromotion: (input: { listingTitle: string; budgetKobo: number; durationDays: number }) => Promise<boolean>;
   updatePromotionStatus: (promoId: string, status: PromotionStatus, rejectionReason?: string) => Promise<void>;
+
+  // Hybrid Marketplace: Listing Packages & Checkout Waitlist
+  listingPackages: ListingPackage[];
+  saveListingPackage: (pkg: ListingPackage) => Promise<boolean>;
+  deleteListingPackage: (pkgId: string) => Promise<boolean>;
+  checkoutWaitlist: CheckoutWaitlistEntry[];
+  subscribeToCheckoutWaitlist: (
+    email: string,
+    phone?: string,
+    notifyPreferences?: 'both' | 'in_app' | 'email',
+    source?: CheckoutWaitlistEntry['source']
+  ) => Promise<{ ok: boolean; message: string }>;
+  toggleListingSponsored: (type: 'product' | 'service', id: string, isSponsored: boolean) => Promise<void>;
 
   // Admin Campaigns & Delivery
   campaigns: NotificationCampaign[];
@@ -298,6 +319,7 @@ interface MarketplaceContextValue {
   orders: Order[];
   bookings: Booking[];
   placeOrder: (payload: Omit<Order, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>) => Promise<Order>;
+  verifyPaymentSimulation: (orderId: string, reference: string, expectedAmountKobo: number) => Promise<boolean>;
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
   createBooking: (payload: Omit<Booking, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>) => Promise<Booking>;
   updateBookingStatus: (bookingId: string, status: BookingStatus) => Promise<void>;
@@ -335,12 +357,20 @@ interface MarketplaceContextValue {
     paymentMethod: VerificationPaymentMethod;
     paymentReference: string;
     payerName?: string;
+    fullName?: string;
+    idType?: VerificationRequest['idType'];
+    idNumber?: string;
+    idDocumentUrl?: string;
+    selfieUrl?: string;
+    businessProofUrl?: string;
+    cacNumber?: string;
     proofImageUrl?: string;
   }) => Promise<boolean>;
   reviewBlueTickPayment: (
     requestId: string,
     decision: 'approved' | 'rejected',
-    rejectionReason?: string
+    rejectionReason?: string,
+    adminNote?: string
   ) => Promise<void>;
 
   // Admin
@@ -471,6 +501,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     notifPrefsRef.current = notificationPrefs;
   }, [notificationPrefs]);
+  const notifiedLiveIdsRef = useRef<Set<string>>(new Set());
+  const pushToastRef = useRef<
+    (title: string, description?: string, tone?: ToastMessage['tone']) => void
+  >(() => {});
   const [pushCapability, setPushCapability] = useState<PushCapability | null>(null);
   const [deviceTokens, setDeviceTokens] = useState<DeviceToken[]>([]);
   const [userInterests, setUserInterests] = useState<UserInterests>(() => {
@@ -483,12 +517,16 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   });
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationsLoading, setConversationsLoading] = useState(false);
+  const [myPresence, setMyPresence] = useState<UserPresence | null>(null);
+  const lastPresenceWriteRef = useRef<{ isOnline: boolean; ts: number }>({ isOnline: false, ts: 0 });
   const conversationsRef = useRef<Conversation[]>([]);
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [verificationRequests, setVerificationRequests] = useState<VerificationRequest[]>([]);
+  const [listingPackages, setListingPackages] = useState<ListingPackage[]>([]);
+  const [checkoutWaitlist, setCheckoutWaitlist] = useState<CheckoutWaitlistEntry[]>([]);
   const [campaigns, setCampaigns] = useState<NotificationCampaign[]>([]);
   const [deliveryLogs, setDeliveryLogs] = useState<NotificationDeliveryLog[]>([]);
   const [notificationJobs, setNotificationJobs] = useState<NotificationJob[]>([]);
@@ -507,6 +545,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     },
     []
   );
+  useEffect(() => {
+    pushToastRef.current = pushToast;
+  }, [pushToast]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -635,6 +676,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           setPromotions([]);
           setVerificationRequests([]);
           firestoreNotifIdsRef.current.clear();
+          notifiedLiveIdsRef.current.clear();
           setNotifications(
             dismissedNotifIdsRef.current.has('notif_welcome')
               ? []
@@ -914,23 +956,41 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       const prevIds = firestoreNotifIdsRef.current;
       const visibleList = list.filter((n) => !deletingNotifIdsRef.current.has(n.id));
-      if (
-        hasInitialNotifSnap &&
-        typeof document !== 'undefined' &&
-        document.visibilityState !== 'visible' &&
-        notifPrefsRef.current.channels.push
-      ) {
-        visibleList
-          .filter((n) => !n.read && !prevIds.has(n.id))
-          .slice(0, 3)
-          .forEach((n) => {
-            void showDeviceNotification({
-              title: n.title,
-              body: n.body,
-              actionUrl: n.actionUrl,
-              tag: n.id,
-            });
+      if (hasInitialNotifSnap) {
+        const prefs = notifPrefsRef.current;
+        const freshUnread = visibleList.filter(
+          (n) => !n.read && !prevIds.has(n.id) && !notifiedLiveIdsRef.current.has(n.id)
+        );
+        if (freshUnread.length > 0) {
+          freshUnread.forEach((n) => notifiedLiveIdsRef.current.add(n.id));
+          const allowed = freshUnread.filter((n) => {
+            const cat = n.category || 'updates';
+            if (cat === 'promotions') return prefs.marketingEnabled && (prefs.categories.promotions ?? true);
+            return prefs.categories[cat] ?? true;
           });
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+            if (prefs.channels.inApp) {
+              allowed.slice(0, 2).forEach((n) => {
+                pushToastRef.current(n.title, n.body, 'info');
+              });
+            }
+          } else if (typeof document !== 'undefined' && prefs.channels.push) {
+            const quiet = isQuietHoursActive(prefs);
+            allowed
+              .filter((n) => !quiet || n.category === 'orders' || n.category === 'bookings')
+              .slice(0, 3)
+              .forEach((n) => {
+                void showDeviceNotification({
+                  title: n.title,
+                  body: n.body,
+                  actionUrl: n.actionUrl,
+                  tag: n.id,
+                });
+              });
+          }
+        }
+      } else {
+        visibleList.forEach((n) => notifiedLiveIdsRef.current.add(n.id));
       }
       hasInitialNotifSnap = true;
       firestoreNotifIdsRef.current = new Set(list.map((n) => n.id));
@@ -1186,9 +1246,17 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             paymentMethod: (data.paymentMethod as VerificationPaymentMethod) || 'bank_transfer',
             paymentReference: String(data.paymentReference || ''),
             payerName: data.payerName ? String(data.payerName) : undefined,
+            fullName: data.fullName ? String(data.fullName) : undefined,
+            idType: data.idType ? (data.idType as VerificationRequest['idType']) : undefined,
+            idNumber: data.idNumber ? String(data.idNumber) : undefined,
+            idDocumentUrl: data.idDocumentUrl ? String(data.idDocumentUrl) : undefined,
+            selfieUrl: data.selfieUrl ? String(data.selfieUrl) : undefined,
+            businessProofUrl: data.businessProofUrl ? String(data.businessProofUrl) : undefined,
+            cacNumber: data.cacNumber ? String(data.cacNumber) : undefined,
             proofImageUrl: data.proofImageUrl ? String(data.proofImageUrl) : undefined,
             status: (data.status as VerificationRequestStatus) || 'pending',
             rejectionReason: data.rejectionReason ? String(data.rejectionReason) : undefined,
+            adminNote: data.adminNote ? String(data.adminNote) : undefined,
             reviewedBy: data.reviewedBy ? String(data.reviewedBy) : undefined,
             reviewedAt: data.reviewedAt ? toIsoString(data.reviewedAt) : undefined,
             createdAt: toIsoString(data.createdAt),
@@ -1258,6 +1326,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     let unsubLogs: (() => void) | undefined;
     let unsubJobs: (() => void) | undefined;
     let unsubAuditLogs: (() => void) | undefined;
+    let unsubWaitlist: (() => void) | undefined;
     if (isAdminFlag) {
       unsubAuditLogs = onSnapshot(
         query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(100)),
@@ -1345,6 +1414,26 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         },
         () => {}
       );
+      unsubWaitlist = onSnapshot(
+        query(collection(db, 'checkoutWaitlist'), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) => {
+          setCheckoutWaitlist(
+            snap.docs.map((d) => {
+              const data = d.data() as Record<string, unknown>;
+              return {
+                id: d.id,
+                userId: data.userId ? String(data.userId) : undefined,
+                email: String(data.email || ''),
+                phone: data.phone ? String(data.phone) : undefined,
+                notifyPreferences: (data.notifyPreferences as CheckoutWaitlistEntry['notifyPreferences']) || 'both',
+                source: (data.source as CheckoutWaitlistEntry['source']) || 'checkout_page',
+                createdAt: toIsoString(data.createdAt),
+              };
+            })
+          );
+        },
+        () => {}
+      );
     }
 
     return () => {
@@ -1368,6 +1457,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (unsubLogs) unsubLogs();
       if (unsubJobs) unsubJobs();
       if (unsubAuditLogs) unsubAuditLogs();
+      if (unsubWaitlist) unsubWaitlist();
+      setCheckoutWaitlist([]);
       ownedStoresRef.current = [];
       ownedProductsRef.current = [];
       ownedServicesRef.current = [];
@@ -1453,11 +1544,34 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       () => {}
     );
 
+    const unsubListingPackages = onSnapshot(
+      query(collection(db, 'listingPackages'), orderBy('sortOrder', 'asc'), limit(30)),
+      (snap) => {
+        setListingPackages(
+          snap.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              name: String(data.name || ''),
+              description: data.description ? String(data.description) : '',
+              priceKobo: Number(data.priceKobo || 0),
+              listingLimit: Number(data.listingLimit || 10),
+              durationDays: Number(data.durationDays || 30),
+              isAvailable: data.isAvailable !== false,
+              sortOrder: Number(data.sortOrder || 0),
+            };
+          })
+        );
+      },
+      () => {}
+    );
+
     return () => {
       unsubStores();
       unsubProducts();
       unsubServices();
       unsubReviews();
+      unsubListingPackages();
     };
   }, [syncProductsFromRefs, syncServicesFromRefs, syncStoresFromRefs]);
 
@@ -1548,7 +1662,85 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, [pushToast]);
 
+  const reportPresence = useCallback(
+    async (isOnline: boolean, force: boolean = false) => {
+      const activeUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile?.uid || '';
+      if (!activeUid) return;
+      const now = Date.now();
+      const prev = lastPresenceWriteRef.current;
+      const minGap = isOnline ? 180_000 : 30_000;
+      if (!force && prev.isOnline === isOnline && now - prev.ts < minGap) return;
+
+      lastPresenceWriteRef.current = { isOnline, ts: now };
+      const nowIso = new Date(now).toISOString();
+      setMyPresence({ uid: activeUid, isOnline, lastActiveAt: nowIso });
+
+      if (firebaseUser && !isDemoMode && firebaseConfigured) {
+        try {
+          await setDoc(doc(db, 'userPresence', firebaseUser.uid), {
+            uid: firebaseUser.uid,
+            isOnline,
+            lastActiveAt: serverTimestamp(),
+          });
+        } catch {
+          // ignore transient offline errors for presence heartbeat
+        }
+      }
+    },
+    [firebaseUser, isDemoMode, profile?.uid]
+  );
+
+  useEffect(() => {
+    const activeUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile?.uid || '';
+    if (!authReady || !activeUid) {
+      setMyPresence(null);
+      return;
+    }
+
+    void reportPresence(true, true);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void reportPresence(true);
+      } else {
+        void reportPresence(false);
+      }
+    };
+
+    const handlePageHide = () => {
+      void reportPresence(false, true);
+    };
+
+    // Gentle visibility-aware heartbeat (3 min) — never writes on background tabs
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void reportPresence(true);
+      }
+    }, 180_000);
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [authReady, firebaseUser, isDemoMode, profile?.uid, reportPresence]);
+
   const logout = useCallback(async () => {
+    if (auth.currentUser && !isDemoMode && firebaseConfigured) {
+      try {
+        await setDoc(doc(db, 'userPresence', auth.currentUser.uid), {
+          uid: auth.currentUser.uid,
+          isOnline: false,
+          lastActiveAt: serverTimestamp(),
+        });
+      } catch {
+        // best-effort offline mark before signOut
+      }
+    }
+    setMyPresence(null);
+    lastPresenceWriteRef.current = { isOnline: false, ts: 0 };
     setIsDemoMode(false);
     setIsAdminFlag(false);
     setProfile(null);
@@ -1846,10 +2038,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const id = createSafeId('ord');
       const now = new Date().toISOString();
       const buyerUid = firebaseUser?.uid || profile?.uid || 'guest_buyer';
+      const pickupCode =
+        payload.fulfillment === 'pickup'
+          ? Math.floor(100000 + Math.random() * 900000).toString()
+          : undefined;
+
       const order: Order = {
         ...payload,
         id,
         buyerUid,
+        pickupCode,
+        deliveryInformation:
+          payload.fulfillment === 'delivery'
+            ? payload.deliveryAddress
+            : 'Vendor store pickup counter',
         status: 'pending',
         paymentStatus: payload.paymentMethod === 'pay_on_pickup' ? 'unpaid' : 'pending_verification',
         createdAt: now,
@@ -1878,8 +2080,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
+          if (pickupCode) {
+            orderDocData.pickupCode = pickupCode;
+          }
           if (payload.deliveryAddress) {
             orderDocData.deliveryAddress = payload.deliveryAddress.slice(0, 240);
+            orderDocData.deliveryInformation = payload.deliveryAddress.slice(0, 240);
           }
           if (payload.itemsSummary) {
             orderDocData.itemsSummary = payload.itemsSummary.slice(0, 390);
@@ -1894,9 +2100,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               userId: payload.vendorUid,
               type: 'order_new',
               category: 'orders',
-              title: `New order #${id.slice(-6).toUpperCase()}`.slice(0, 120),
-              body: `${payload.customerName} ordered from ${payload.storeName} (${payload.itemsSummary ? payload.itemsSummary.slice(0, 180) : `${payload.itemsCount} items`}). Total: ₦${(payload.totalKobo / 100).toLocaleString()}.`.slice(0, 300),
-              actionUrl: '/sell',
+              title: `New Order #${id.slice(-6).toUpperCase()} Received!`.slice(0, 120),
+              body: `${payload.customerName} ordered from ${payload.storeName}. Total: ${formatNaira(payload.totalKobo)}. Payment: ${order.paymentStatus.replace('_', ' ')}.`.slice(0, 300),
+              actionUrl: '/sell?tab=orders',
               read: false,
               createdAt: serverTimestamp(),
             });
@@ -1921,25 +2127,168 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           console.warn('Order saved locally for preview because store/owner is seed-only:', err);
         }
       }
+
       setOrders((prev) => [order, ...prev.filter((o) => o.id !== id)]);
       setCart([]);
-      setNotifications((prev) => [
-        {
-          id: createSafeId('notif'),
-          userId: buyerUid,
-          type: 'order_received',
-          category: 'orders',
-          title: `Order ${id.slice(-6).toUpperCase()} placed`,
-          body: `Waiting for ${order.storeName} to confirm. Payment status: ${order.paymentStatus.replace('_', ' ')}.`,
-          actionUrl: '/orders',
-          read: false,
-          createdAt: now,
-        },
-        ...prev,
-      ]);
+
+      // Guarantee vendor receives notification in local state as well
+      const vendorNotif: AppNotification = {
+        id: createSafeId('notif'),
+        userId: payload.vendorUid,
+        type: 'order_new',
+        category: 'orders',
+        title: `🚨 New Order #${id.slice(-6).toUpperCase()}`,
+        body: `New order from ${payload.customerName} for ${payload.storeName}! Total: ${formatNaira(payload.totalKobo)}. Review order in Seller Hub.`,
+        actionUrl: '/sell?tab=orders',
+        read: false,
+        createdAt: now,
+      };
+
+      const buyerNotif: AppNotification = {
+        id: createSafeId('notif'),
+        userId: buyerUid,
+        type: 'order_received',
+        category: 'orders',
+        title: `Order #${id.slice(-6).toUpperCase()} placed`,
+        body: `Order submitted to ${order.storeName}. Total: ${formatNaira(payload.totalKobo)}. Payment: ${order.paymentStatus.replace('_', ' ')}.`,
+        actionUrl: '/orders',
+        read: false,
+        createdAt: now,
+      };
+
+      if (isDemoMode || payload.vendorUid === buyerUid) {
+        setNotifications((prev) => [
+          vendorNotif,
+          buyerNotif,
+          ...prev.filter((n) => n.id !== vendorNotif.id && n.id !== buyerNotif.id),
+        ]);
+      } else if (!firebaseUser) {
+        setNotifications((prev) => [
+          buyerNotif,
+          ...prev.filter((n) => n.id !== buyerNotif.id),
+        ]);
+      }
+
+      pushToast(
+        'Order Placed!',
+        `Order #${id.slice(-6).toUpperCase()} recorded (${formatNaira(payload.totalKobo)}). Seller has been notified.`,
+        'success'
+      );
+
       return order;
     },
-    [firebaseUser, isDemoMode, profile]
+    [firebaseUser, isDemoMode, profile, pushToast]
+  );
+
+  const verifyPaymentSimulation = useCallback(
+    async (orderId: string, reference: string, expectedAmountKobo: number): Promise<boolean> => {
+      const order = orders.find((o) => o.id === orderId);
+      if (!order) return false;
+      if (expectedAmountKobo !== order.totalKobo) {
+        pushToast('Verification failed', 'Amount mismatch against backend order total.', 'error');
+        return false;
+      }
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'orders', orderId), {
+            paymentStatus: 'verified',
+            status: 'accepted',
+            updatedAt: serverTimestamp(),
+          });
+
+          const payId = createSafeId('pay');
+          batch.set(doc(db, 'payments', payId), {
+            id: payId,
+            orderId,
+            buyerUid: firebaseUser.uid,
+            vendorUid: order.vendorUid,
+            reference,
+            provider: 'flutterwave',
+            amountKobo: order.totalKobo,
+            status: 'verified',
+            createdAt: serverTimestamp(),
+          });
+
+          const txId = createSafeId('tx');
+          batch.set(doc(db, 'transactions', txId), {
+            id: txId,
+            orderId,
+            vendorUid: order.vendorUid,
+            buyerUid: firebaseUser.uid,
+            amountKobo: order.totalKobo,
+            type: 'order',
+            status: 'settled',
+            createdAt: serverTimestamp(),
+          });
+
+          const buyerNotifId = createSafeId('notif');
+          batch.set(doc(db, 'notifications', buyerNotifId), {
+            id: buyerNotifId,
+            userId: firebaseUser.uid,
+            type: 'payment_verified',
+            category: 'orders',
+            title: `Payment verified for #${orderId.slice(-6).toUpperCase()}`.slice(0, 120),
+            body: `Flutterwave payment of ${formatNaira(order.totalKobo)} verified successfully.`.slice(0, 300),
+            actionUrl: '/orders',
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+
+          const vendorNotifId = createSafeId('notif');
+          batch.set(doc(db, 'notifications', vendorNotifId), {
+            id: vendorNotifId,
+            userId: order.vendorUid,
+            type: 'order_paid',
+            category: 'orders',
+            title: `Payment Received: Order #${orderId.slice(-6).toUpperCase()}`.slice(0, 120),
+            body: `${formatNaira(order.totalKobo)} confirmed via Flutterwave! Order has been auto-accepted.`.slice(0, 300),
+            actionUrl: '/sell?tab=orders',
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+
+          await batch.commit();
+        } catch (err) {
+          console.warn('Backend payment verification write notice:', err);
+        }
+      }
+
+      const now = new Date().toISOString();
+      setOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? { ...o, paymentStatus: 'verified', status: 'accepted', updatedAt: now } : o))
+      );
+
+      const vendorPaidNotif: AppNotification = {
+        id: createSafeId('notif'),
+        userId: order.vendorUid,
+        type: 'order_paid',
+        category: 'orders',
+        title: `💰 Payment Received: #${orderId.slice(-6).toUpperCase()}`,
+        body: `Customer paid ${formatNaira(order.totalKobo)} via Flutterwave. Start processing order!`,
+        actionUrl: '/sell?tab=orders',
+        read: false,
+        createdAt: now,
+      };
+
+      const buyerPaidNotif: AppNotification = {
+        id: createSafeId('notif'),
+        userId: order.buyerUid,
+        type: 'payment_verified',
+        category: 'orders',
+        title: `Payment Verified: #${orderId.slice(-6).toUpperCase()}`,
+        body: `Your payment of ${formatNaira(order.totalKobo)} was verified. Order is now accepted.`,
+        actionUrl: '/orders',
+        read: false,
+        createdAt: now,
+      };
+
+      setNotifications((prev) => [vendorPaidNotif, buyerPaidNotif, ...prev]);
+      pushToast('Payment Verified! 🎉', `${formatNaira(order.totalKobo)} verified via Flutterwave. Seller notified.`, 'success');
+      return true;
+    },
+    [firebaseUser, isDemoMode, orders, pushToast]
   );
 
   const updateOrderStatus = useCallback(
@@ -2849,6 +3198,24 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         cleanPatch.socialHandle = cleanSocial;
         firestorePatch.socialHandle = cleanSocial;
       }
+      if (patch.enableWhatsAppContact !== undefined) {
+        cleanPatch.enableWhatsAppContact = Boolean(patch.enableWhatsAppContact);
+        firestorePatch.enableWhatsAppContact = Boolean(patch.enableWhatsAppContact);
+      }
+      if (patch.whatsappPhone !== undefined) {
+        const rawWa = patch.whatsappPhone.trim();
+        if (rawWa && !isValidWhatsAppNumber(rawWa)) {
+          pushToast(
+            'Invalid WhatsApp number',
+            'Enter a valid Nigerian or international phone number (e.g., 0803 123 4567).',
+            'error'
+          );
+          return false;
+        }
+        const normalizedWa = rawWa ? cleanWhatsAppNumber(rawWa) : '';
+        cleanPatch.whatsappPhone = normalizedWa;
+        firestorePatch.whatsappPhone = normalizedWa;
+      }
       if (patch.logoUrl !== undefined) {
         const cleanLogo = patch.logoUrl.trim();
         if (cleanLogo && (cleanLogo.length > 250000 || !imagePattern.test(cleanLogo))) {
@@ -3646,6 +4013,62 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setNotificationsLimit((prev) => prev + 25);
   }, []);
 
+  const sendTestNotification = useCallback(async () => {
+    const notifId = createSafeId('notif_test');
+    const title = 'Test notification working';
+    const body = 'Your YardPlug alerts are connected and syncing in real time.';
+    const nowIso = new Date().toISOString();
+
+    if (firebaseUser && !isDemoMode && firebaseConfigured) {
+      try {
+        await setDoc(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: firebaseUser.uid,
+          type: 'system_test',
+          category: 'updates',
+          title,
+          body,
+          actionUrl: '/notifications',
+          sourceEventId: `test_${notifId}`.slice(0, 160),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted' && notifPrefsRef.current.channels.push) {
+          void showDeviceNotification({ title, body, actionUrl: '/notifications', tag: notifId });
+        }
+        return;
+      } catch (err) {
+        console.warn('Could not send test notification:', err);
+        pushToast(
+          'Test alert failed',
+          err instanceof Error ? err.message : 'Check your connection or Firestore rules.',
+          'error'
+        );
+        return;
+      }
+    }
+
+    const demoId = `notif_demo_${Date.now()}`;
+    setNotifications((prev) => [
+      {
+        id: demoId,
+        userId: profile?.uid || 'guest',
+        type: 'system_test',
+        category: 'updates',
+        title,
+        body,
+        actionUrl: '/notifications',
+        read: false,
+        createdAt: nowIso,
+      },
+      ...prev,
+    ]);
+    pushToast(title, body, 'info');
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted' && notifPrefsRef.current.channels.push) {
+      void showDeviceNotification({ title, body, actionUrl: '/notifications', tag: demoId });
+    }
+  }, [firebaseUser, isDemoMode, profile?.uid, pushToast]);
+
   const updateNotificationPreferences = useCallback(
     async (patch: Partial<NotificationPreferences>) => {
       const next: NotificationPreferences = {
@@ -3965,6 +4388,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
 
       const activeUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile.uid;
+      void reportPresence(true);
       const isBuyer = activeUid === conv.buyerUid;
       const isSelfChat = conv.buyerUid === conv.vendorUid;
       const now = new Date().toISOString();
@@ -4009,6 +4433,31 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         } catch (err) {
           console.warn('Message saved, but could not update conversation summary:', err);
         }
+
+        // Create a real-time in-app notification for the recipient
+        const recipientUid = isBuyer ? conv.vendorUid : conv.buyerUid;
+        if (!isSelfChat && recipientUid && /^[a-zA-Z0-9_-]{1,128}$/.test(recipientUid)) {
+          const notifId = createSafeId('notif');
+          const notifTitle = (isBuyer
+            ? `New message from ${senderName}`
+            : `Reply from ${conv.storeName || senderName}`).slice(0, 120);
+          try {
+            await setDoc(doc(db, 'notifications', notifId), {
+              id: notifId,
+              userId: recipientUid,
+              type: 'message_new',
+              category: 'messages',
+              title: notifTitle,
+              body: clean.slice(0, 300),
+              actionUrl: `/messages/${conversationId}`.slice(0, 240),
+              sourceEventId: `msg_${conversationId}_${msgId}`.slice(0, 160),
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+          } catch (err) {
+            console.warn('Message saved, but could not create recipient notification:', err);
+          }
+        }
       }
 
       const updatedConv: Conversation = {
@@ -4029,7 +4478,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setConversations(nextConversations);
       return true;
     },
-    [firebaseUser, isDemoMode, profile, pushToast]
+    [firebaseUser, isDemoMode, profile, pushToast, reportPresence]
   );
 
   const markConversationRead = useCallback(
@@ -4162,6 +4611,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const updatePromotionStatus = useCallback(
     async (promoId: string, status: PromotionStatus, rejectionReason?: string) => {
       if (!isAdminFlag) return;
+      const targetPromo = promotions.find((p) => p.id === promoId);
       const now = new Date().toISOString();
       if (firebaseUser && !isDemoMode) {
         await updateDoc(doc(db, 'promotions', promoId), {
@@ -4169,6 +4619,26 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           rejectionReason: (rejectionReason || '').slice(0, 300),
           updatedAt: serverTimestamp(),
         }).catch(() => {});
+
+        if (targetPromo?.vendorUid) {
+          const notifId = createSafeId('notif');
+          await setDoc(doc(db, 'notifications', notifId), {
+            id: notifId,
+            userId: targetPromo.vendorUid,
+            type: `promo_${status}`.slice(0, 64),
+            category: 'updates',
+            title: `Promotion ${status}: ${targetPromo.listingTitle}`.slice(0, 120),
+            body: (rejectionReason
+              ? `Your promotion update: ${rejectionReason}`
+              : `Your promotion for "${targetPromo.listingTitle}" is now marked as ${status}.`).slice(0, 300),
+            actionUrl: '/sell?tab=promote',
+            sourceEventId: `promo_${promoId}_${status}_${notifId.slice(-6)}`.slice(0, 160),
+            read: false,
+            createdAt: serverTimestamp(),
+          }).catch((err) => {
+            console.warn('Could not create promotion notification:', err);
+          });
+        }
       }
       setPromotions((prev) =>
         prev.map((p) => (p.id === promoId ? { ...p, status, rejectionReason, updatedAt: now } : p))
@@ -4186,19 +4656,26 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       ]);
       pushToast('Promotion updated', `Status set to ${status}.`, 'success');
     },
-    [firebaseUser, isAdminFlag, isDemoMode, profile?.uid, pushToast]
+    [firebaseUser, isAdminFlag, isDemoMode, profile?.uid, promotions, pushToast]
   );
 
-  // Blue Tick Verification Payment (₦1,000)
+  // Blue Tick Verification Payment (₦1,000 review fee — manual review workflow)
   const submitBlueTickPayment = useCallback(
     async (input: {
       paymentMethod: VerificationPaymentMethod;
       paymentReference: string;
       payerName?: string;
+      fullName?: string;
+      idType?: VerificationRequest['idType'];
+      idNumber?: string;
+      idDocumentUrl?: string;
+      selfieUrl?: string;
+      businessProofUrl?: string;
+      cacNumber?: string;
       proofImageUrl?: string;
     }): Promise<boolean> => {
       if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
-        pushToast('Active store required', 'Only approved, active stores can apply for Blue Tick verification.', 'error');
+        pushToast('Active store required', 'Only approved, active stores can apply for YardPlug Verified.', 'error');
         return false;
       }
       if (myStore.verified) {
@@ -4210,8 +4687,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       );
       if (hasPending) {
         pushToast(
-          'Payment already submitted',
-          'Your ₦1,000 verification payment is awaiting confirmation.',
+          'Application already submitted',
+          'Your YardPlug Verified application is awaiting manual review.',
           'warning'
         );
         return false;
@@ -4224,7 +4701,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       }
       if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
-        pushToast('Email verification required', 'Verify your email address before submitting payment.', 'error');
+        pushToast('Email verification required', 'Verify your email address before submitting verification.', 'error');
         return false;
       }
 
@@ -4233,16 +4710,34 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         pushToast('Reference required', 'Enter a valid transfer or payment reference (min 4 characters).', 'warning');
         return false;
       }
+      const imgRegex = /^(https?:\/\/.+|data:image\/(jpeg|png|webp);base64,.+)$/;
+      const validateImg = (raw: string | undefined, label: string): string | null => {
+        const val = (raw || '').trim();
+        if (!val) return '';
+        if (!imgRegex.test(val)) {
+          pushToast(`Invalid ${label}`, 'Upload a JPG/PNG/WebP image or valid image URL.', 'error');
+          return null;
+        }
+        if (val.length > 250000) {
+          pushToast(`${label} too large`, 'Please use a smaller compressed image (under 240 KB).', 'error');
+          return null;
+        }
+        return val;
+      };
+
+      const cleanProof = validateImg(input.proofImageUrl, 'receipt image');
+      if (cleanProof === null) return false;
+      const cleanIdDoc = validateImg(input.idDocumentUrl, 'ID document image');
+      if (cleanIdDoc === null) return false;
+      const cleanSelfie = validateImg(input.selfieUrl, 'selfie image');
+      if (cleanSelfie === null) return false;
+      const cleanBizProof = validateImg(input.businessProofUrl, 'business proof image');
+      if (cleanBizProof === null) return false;
+
       const cleanPayerName = (input.payerName || '').trim().slice(0, 100);
-      const cleanProof = (input.proofImageUrl || '').trim();
-      if (cleanProof && !/^(https?:\/\/.+|data:image\/(jpeg|png|webp);base64,.+)$/.test(cleanProof)) {
-        pushToast('Invalid receipt image', 'Upload a JPG/PNG/WebP screenshot or valid image URL.', 'error');
-        return false;
-      }
-      if (cleanProof.length > 250000) {
-        pushToast('Receipt too large', 'Please use a smaller screenshot (under 240 KB).', 'error');
-        return false;
-      }
+      const cleanFullName = (input.fullName || '').trim().slice(0, 100);
+      const cleanIdNumber = (input.idNumber || '').trim().slice(0, 64);
+      const cleanCac = (input.cacNumber || '').trim().slice(0, 40);
 
       const id = createSafeId('vreq');
       const now = new Date().toISOString();
@@ -4255,6 +4750,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         paymentMethod: input.paymentMethod,
         paymentReference: cleanRef,
         payerName: cleanPayerName || undefined,
+        fullName: cleanFullName || undefined,
+        idType: input.idType || undefined,
+        idNumber: cleanIdNumber || undefined,
+        idDocumentUrl: cleanIdDoc || undefined,
+        selfieUrl: cleanSelfie || undefined,
+        businessProofUrl: cleanBizProof || undefined,
+        cacNumber: cleanCac || undefined,
         proofImageUrl: cleanProof || undefined,
         status: 'pending',
         createdAt: now,
@@ -4275,25 +4777,49 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           updatedAt: serverTimestamp(),
         };
         if (cleanPayerName) fsPayload.payerName = cleanPayerName;
+        if (cleanFullName) fsPayload.fullName = cleanFullName;
+        if (input.idType) fsPayload.idType = input.idType;
+        if (cleanIdNumber) fsPayload.idNumber = cleanIdNumber;
+        if (cleanIdDoc) fsPayload.idDocumentUrl = cleanIdDoc;
+        if (cleanSelfie) fsPayload.selfieUrl = cleanSelfie;
+        if (cleanBizProof) fsPayload.businessProofUrl = cleanBizProof;
+        if (cleanCac) fsPayload.cacNumber = cleanCac;
         if (cleanProof) fsPayload.proofImageUrl = cleanProof;
 
         try {
           await setDoc(doc(db, 'verificationRequests', id), fsPayload);
         } catch (err) {
-          console.warn('Failed to submit Blue Tick payment:', err);
+          console.warn('Failed to submit Blue Tick application:', err);
           pushToast(
-            'Could not submit payment',
+            'Could not submit application',
             err instanceof Error ? err.message : 'Please check your connection and try again.',
             'error'
           );
           return false;
         }
+
+        // Send self-confirmation notification to the applicant
+        const notifId = createSafeId('notif');
+        await setDoc(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: firebaseUser.uid,
+          type: 'blue_tick_submitted',
+          category: 'updates',
+          title: 'YardPlug Verified application submitted'.slice(0, 120),
+          body: `Your verification request (${cleanRef}) for ${record.storeName} is awaiting manual review.`.slice(0, 300),
+          actionUrl: '/sell?tab=bluetick',
+          sourceEventId: `blue_tick_submit_${id}`.slice(0, 160),
+          read: false,
+          createdAt: serverTimestamp(),
+        }).catch((err) => {
+          console.warn('Could not create verification confirmation notification:', err);
+        });
       }
 
       setVerificationRequests((prev) => [record, ...prev]);
       pushToast(
-        '₦1,000 payment submitted',
-        'Your Blue Tick verification is pending confirmation.',
+        'Verification application submitted',
+        'Your YardPlug Verified review request is pending admin confirmation.',
         'success'
       );
       return true;
@@ -4302,7 +4828,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   const reviewBlueTickPayment = useCallback(
-    async (requestId: string, decision: 'approved' | 'rejected', rejectionReason?: string) => {
+    async (
+      requestId: string,
+      decision: 'approved' | 'rejected',
+      rejectionReason?: string,
+      adminNote?: string
+    ) => {
       if (!isAdminFlag || !firebaseUser) return;
       const req = verificationRequests.find((r) => r.id === requestId);
       if (!req || req.status !== 'pending') return;
@@ -4310,8 +4841,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const now = new Date().toISOString();
       const cleanReason =
         decision === 'rejected'
-          ? (rejectionReason || 'Payment could not be verified. Please double-check your reference or receipt.').trim().slice(0, 300)
+          ? (rejectionReason || 'Verification criteria or payment could not be confirmed.').trim().slice(0, 300)
           : '';
+      const cleanAdminNote = (adminNote || '').trim().slice(0, 500);
 
       if (!isDemoMode) {
         try {
@@ -4322,11 +4854,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             reviewedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
-          if (decision === 'rejected') {
-            reqPatch.rejectionReason = cleanReason;
-          } else {
-            reqPatch.rejectionReason = '';
-          }
+          reqPatch.rejectionReason = decision === 'rejected' ? cleanReason : '';
+          if (cleanAdminNote) reqPatch.adminNote = cleanAdminNote;
           batch.update(doc(db, 'verificationRequests', requestId), reqPatch);
 
           if (decision === 'approved') {
@@ -4343,13 +4872,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             adminUid: firebaseUser.uid,
             action:
               decision === 'approved'
-                ? 'Confirmed ₦1,000 Blue Tick payment'
-                : 'Declined Blue Tick payment request',
+                ? 'Approved YardPlug Verified (Blue Tick)'
+                : 'Declined YardPlug Verified request',
             targetPath: `verificationRequests/${requestId}`,
             note:
               decision === 'approved'
-                ? `${req.storeName} · Ref ${req.paymentReference}`
-                : `${req.storeName} · ${cleanReason}`,
+                ? `${req.storeName} · Ref ${req.paymentReference}${cleanAdminNote ? ` · ${cleanAdminNote}` : ''}`.slice(0, 400)
+                : `${req.storeName} · ${cleanReason}`.slice(0, 400),
             createdAt: serverTimestamp(),
           });
 
@@ -4362,12 +4891,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               category: 'updates',
               title:
                 decision === 'approved'
-                  ? 'Blue Tick Verified Seller active!'
-                  : 'Blue Tick payment not confirmed',
+                  ? 'YardPlug Verified Blue Tick active!'
+                  : 'YardPlug Verified request not approved',
               body:
                 decision === 'approved'
-                  ? `Your ₦1,000 payment (${req.paymentReference}) was confirmed. ${req.storeName} now shows the Blue Tick across YardPlug.`
-                  : `We could not confirm payment ${req.paymentReference}: ${cleanReason}`,
+                  ? `Your verification (${req.paymentReference}) was approved. ${req.storeName} now shows the Blue Tick across YardPlug.`
+                  : `We could not approve request ${req.paymentReference}: ${cleanReason}`,
               actionUrl: '/sell',
               sourceEventId: `blue_tick_${requestId}_${decision}`.slice(0, 160),
               read: false,
@@ -4377,7 +4906,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
           await batch.commit();
         } catch (err) {
-          console.warn('Failed to review Blue Tick payment:', err);
+          console.warn('Failed to review Blue Tick application:', err);
           pushToast(
             'Could not update verification',
             err instanceof Error ? err.message : 'Please try again.',
@@ -4394,6 +4923,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 ...r,
                 status: decision,
                 rejectionReason: decision === 'rejected' ? cleanReason : undefined,
+                adminNote: cleanAdminNote || r.adminNote,
                 reviewedBy: firebaseUser.uid,
                 reviewedAt: now,
                 updatedAt: now,
@@ -4414,10 +4944,196 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         setStores(applyVerified);
         pushToast('Blue Tick activated', `${req.storeName} is now a Verified Seller.`, 'success');
       } else {
-        pushToast('Payment declined', req.storeName, 'info');
+        pushToast('Request declined', req.storeName, 'info');
       }
     },
     [firebaseUser, isAdminFlag, isDemoMode, pushToast, verificationRequests]
+  );
+
+  // Hybrid Marketplace: Listing Packages CRUD (Admin only)
+  const saveListingPackage = useCallback(
+    async (pkg: ListingPackage): Promise<boolean> => {
+      if (!isAdminFlag || !firebaseUser) {
+        pushToast('Admin required', 'Only administrators can manage listing packages.', 'error');
+        return false;
+      }
+      const cleanId = (pkg.id || createSafeId('pkg')).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+      const cleanPkg: ListingPackage = {
+        id: cleanId,
+        name: pkg.name.trim().slice(0, 100),
+        description: (pkg.description || '').trim().slice(0, 300),
+        priceKobo: Math.max(0, Math.round(pkg.priceKobo)),
+        listingLimit: Math.max(1, Math.min(10000, Math.round(pkg.listingLimit))),
+        durationDays: Math.max(1, Math.min(365, Math.round(pkg.durationDays))),
+        isAvailable: Boolean(pkg.isAvailable),
+        sortOrder: Math.max(0, Math.min(100, Math.round(pkg.sortOrder))),
+      };
+      if (cleanPkg.name.length < 2) {
+        pushToast('Invalid package name', 'Enter at least 2 characters.', 'warning');
+        return false;
+      }
+      if (!isDemoMode) {
+        try {
+          await setDoc(doc(db, 'listingPackages', cleanId), {
+            ...cleanPkg,
+            updatedAt: serverTimestamp(),
+          });
+          const logId = createSafeId('log');
+          await setDoc(doc(db, 'adminAuditLogs', logId), {
+            id: logId,
+            adminUid: firebaseUser.uid,
+            action: 'Saved listing package',
+            targetPath: `listingPackages/${cleanId}`,
+            note: `${cleanPkg.name} · ${formatNaira(cleanPkg.priceKobo)} · ${cleanPkg.listingLimit} listings`.slice(0, 400),
+            createdAt: serverTimestamp(),
+          });
+        } catch (err) {
+          pushToast('Could not save package', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return false;
+        }
+      }
+      setListingPackages((prev) => {
+        const rest = prev.filter((p) => p.id !== cleanId);
+        return [...rest, cleanPkg].sort((a, b) => a.sortOrder - b.sortOrder);
+      });
+      pushToast('Listing package saved', `${cleanPkg.name} updated.`, 'success');
+      return true;
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast]
+  );
+
+  const deleteListingPackage = useCallback(
+    async (pkgId: string): Promise<boolean> => {
+      if (!isAdminFlag || !firebaseUser) return false;
+      if (!isDemoMode) {
+        try {
+          await deleteDoc(doc(db, 'listingPackages', pkgId));
+          const logId = createSafeId('log');
+          await setDoc(doc(db, 'adminAuditLogs', logId), {
+            id: logId,
+            adminUid: firebaseUser.uid,
+            action: 'Deleted listing package',
+            targetPath: `listingPackages/${pkgId}`,
+            createdAt: serverTimestamp(),
+          });
+        } catch (err) {
+          pushToast('Could not delete package', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return false;
+        }
+      }
+      setListingPackages((prev) => prev.filter((p) => p.id !== pkgId));
+      pushToast('Package removed', 'Vendors will no longer see this package.', 'info');
+      return true;
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast]
+  );
+
+  // Hybrid Marketplace: Checkout Coming Soon Waitlist
+  const subscribeToCheckoutWaitlist = useCallback(
+    async (
+      email: string,
+      phone?: string,
+      notifyPreferences: 'both' | 'in_app' | 'email' = 'both',
+      source: CheckoutWaitlistEntry['source'] = 'checkout_page'
+    ): Promise<{ ok: boolean; message: string }> => {
+      const cleanEmail = email.trim().slice(0, 160);
+      const cleanPhone = (phone || '').trim().slice(0, 32);
+      if (cleanEmail.length < 3 && cleanPhone.length < 7) {
+        return { ok: false, message: 'Provide a valid email or phone number.' };
+      }
+
+      const id = createSafeId('wl');
+      const nowIso = new Date().toISOString();
+      const entry: CheckoutWaitlistEntry = {
+        id,
+        userId: firebaseUser?.uid || profile?.uid,
+        email: cleanEmail,
+        phone: cleanPhone || undefined,
+        notifyPreferences,
+        source,
+        createdAt: nowIso,
+      };
+
+      if (firebaseConfigured && !isDemoMode) {
+        try {
+          const payload: Record<string, unknown> = {
+            id,
+            email: cleanEmail,
+            notifyPreferences,
+            source,
+            createdAt: serverTimestamp(),
+          };
+          if (cleanPhone) payload.phone = cleanPhone;
+          if (firebaseUser) payload.userId = firebaseUser.uid;
+          await setDoc(doc(db, 'checkoutWaitlist', id), payload);
+
+          if (firebaseUser) {
+            const notifId = createSafeId('notif_wl');
+            await setDoc(doc(db, 'notifications', notifId), {
+              id: notifId,
+              userId: firebaseUser.uid,
+              type: 'checkout_waitlist',
+              category: 'updates',
+              title: 'Checkout launch alert enabled',
+              body: 'You are on the YardPlug list! We will notify you here as soon as integrated online checkout launches.',
+              actionUrl: '/checkout',
+              sourceEventId: `checkout_waitlist_${id}`.slice(0, 160),
+              read: false,
+              createdAt: serverTimestamp(),
+            }).catch((err) => {
+              console.warn('Waitlist notification write warning:', err);
+            });
+          }
+        } catch (err) {
+          console.warn('Waitlist write warning:', err);
+        }
+      }
+
+      setCheckoutWaitlist((prev) => [entry, ...prev]);
+      return {
+        ok: true,
+        message: 'We will notify you right here when integrated checkout launches on YardPlug.',
+      };
+    },
+    [firebaseUser, isDemoMode, profile?.uid]
+  );
+
+  // Admin: Toggle Sponsored label on a product or service
+  const toggleListingSponsored = useCallback(
+    async (type: 'product' | 'service', id: string, isSponsored: boolean) => {
+      if (!isAdminFlag || !firebaseUser) return;
+      const coll = type === 'product' ? 'products' : 'services';
+      if (!isDemoMode) {
+        try {
+          await updateDoc(doc(db, coll, id), {
+            isSponsored,
+            updatedAt: serverTimestamp(),
+          });
+          const logId = createSafeId('log');
+          await setDoc(doc(db, 'adminAuditLogs', logId), {
+            id: logId,
+            adminUid: firebaseUser.uid,
+            action: isSponsored ? `Marked ${type} as Sponsored` : `Removed Sponsored tag from ${type}`,
+            targetPath: `${coll}/${id}`,
+            createdAt: serverTimestamp(),
+          });
+        } catch (err) {
+          pushToast('Could not update listing', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return;
+        }
+      }
+      if (type === 'product') {
+        publicProductsRef.current = publicProductsRef.current.map((p) => (p.id === id ? { ...p, isSponsored } : p));
+        ownedProductsRef.current = ownedProductsRef.current.map((p) => (p.id === id ? { ...p, isSponsored } : p));
+        syncProductsFromRefs();
+      } else {
+        publicServicesRef.current = publicServicesRef.current.map((s) => (s.id === id ? { ...s, isSponsored } : s));
+        ownedServicesRef.current = ownedServicesRef.current.map((s) => (s.id === id ? { ...s, isSponsored } : s));
+        syncServicesFromRefs();
+      }
+      pushToast(isSponsored ? 'Marked as Sponsored' : 'Sponsored tag removed', `${type} visibility updated.`, 'success');
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, pushToast, syncProductsFromRefs, syncServicesFromRefs]
   );
 
   // Admin Campaigns
@@ -4568,6 +5284,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     markAllNotificationsRead,
     deleteNotification,
     clearAllNotifications,
+    sendTestNotification,
     notificationPrefs,
     updateNotificationPreferences,
     resetNotificationPreferences,
@@ -4584,12 +5301,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     conversations,
     conversationsLoading,
     unreadMessagesCount,
+    myPresence,
+    reportPresence,
     startOrOpenConversation,
     sendMessage,
     markConversationRead,
     promotions,
     submitPromotion,
     updatePromotionStatus,
+    listingPackages,
+    saveListingPackage,
+    deleteListingPackage,
+    checkoutWaitlist,
+    subscribeToCheckoutWaitlist,
+    toggleListingSponsored,
     campaigns,
     deliveryLogs,
     notificationJobs,
@@ -4619,6 +5344,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     orders,
     bookings,
     placeOrder,
+    verifyPaymentSimulation,
     updateOrderStatus,
     createBooking,
     updateBookingStatus,

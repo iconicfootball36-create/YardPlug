@@ -7,7 +7,7 @@ interface PushOptInBannerProps {
 }
 
 export const PushOptInBanner: React.FC<PushOptInBannerProps> = ({ compact = false }) => {
-  const { pushCapability, enablePushOnThisDevice, refreshPushCapability } = useMarketplace();
+  const { pushCapability, enablePushOnThisDevice, refreshPushCapability, sendTestNotification } = useMarketplace();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -86,35 +86,45 @@ export const PushOptInBanner: React.FC<PushOptInBannerProps> = ({ compact = fals
         <div className="min-w-0">
           <p className="text-sm font-bold text-[#172C35]">
             {grantedMissingVapid
-              ? 'Browser alerts allowed — closed-app push needs setup'
+              ? 'Live in-app & browser alerts are active'
               : 'Get instant order, booking & message alerts'}
           </p>
           <p className="mt-0.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
             {grantedMissingVapid
-              ? 'You can receive alerts while YardPlug is open or minimized. To wake the app when completely closed, configure VITE_FIREBASE_VAPID_KEY and deploy the backend push sender (requires Firebase Blaze).'
+              ? 'You receive real-time alerts while YardPlug is open or minimized. Background push when the app is completely closed requires VITE_FIREBASE_VAPID_KEY.'
               : pushCapability.supported
                 ? 'Know right away when a seller accepts your order, replies to your message, or confirms your appointment.'
                 : 'This browser does not support Web Push. You will continue receiving real-time in-app notifications.'}
           </p>
-          {!grantedMissingVapid && !pushCapability.vapidConfigured && pushCapability.supported && (
-            <p className="mt-1 text-xs text-slate-500">
-              Note: Closed-app background push requires <code className="text-[11px] bg-slate-100 px-1 rounded">VITE_FIREBASE_VAPID_KEY</code> and a deployed backend sender.
-            </p>
-          )}
           {feedback && (
             <p className="mt-1.5 text-xs font-medium text-[#2457D6]">{feedback}</p>
           )}
         </div>
       </div>
-      {pushCapability.supported && !grantedMissingVapid && (
-        <button
-          type="button"
-          onClick={handleEnable}
-          disabled={busy}
-          className={`${compact ? 'min-h-[40px] px-4' : 'min-h-[44px] px-5'} rounded-xl bg-[#2457D6] text-white text-xs sm:text-sm font-semibold hover:bg-[#1B46B3] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0`}
-        >
-          {busy ? 'Enabling...' : 'Enable alerts'}
-        </button>
+      {pushCapability.supported && (
+        grantedMissingVapid ? (
+          <button
+            type="button"
+            onClick={async () => {
+              setBusy(true);
+              await sendTestNotification();
+              setBusy(false);
+            }}
+            disabled={busy}
+            className={`${compact ? 'min-h-[40px] px-4' : 'min-h-[44px] px-5'} rounded-xl border border-slate-200 bg-white text-[#172C35] text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0`}
+          >
+            {busy ? 'Sending...' : 'Send test alert'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleEnable}
+            disabled={busy}
+            className={`${compact ? 'min-h-[40px] px-4' : 'min-h-[44px] px-5'} rounded-xl bg-[#2457D6] text-white text-xs sm:text-sm font-semibold hover:bg-[#1B46B3] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0`}
+          >
+            {busy ? 'Enabling...' : 'Enable alerts'}
+          </button>
+        )
       )}
     </div>
   );

@@ -4,7 +4,9 @@ import { ArrowLeft, MessageSquare, Send } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
+import { DualPresenceBar, PresenceBadge, PresenceDot } from '../../components/PresenceBadge';
 import { VerifiedBlueTick } from '../../components/VerificationBadge';
+import { usePresenceMap } from '../../hooks/usePresence';
 import { db } from '../../lib/firebase';
 import { ChatMessage, Conversation } from '../../types/marketplace';
 import { createSafeId } from '../../utils/format';
@@ -53,6 +55,19 @@ export const MessagesPage: React.FC = () => {
         ? activeConv.buyerUnreadCount
         : activeConv.vendorUnreadCount
       : 0;
+
+  const presenceTargetUids = useMemo(() => {
+    const ids: Array<string | undefined> = [];
+    if (activeConv) {
+      ids.push(activeConv.buyerUid, activeConv.vendorUid);
+    }
+    conversations.slice(0, 15).forEach((c) => {
+      ids.push(c.buyerUid, c.vendorUid);
+    });
+    return ids;
+  }, [activeConv, conversations]);
+
+  const { presenceMap, nowMs } = usePresenceMap(presenceTargetUids);
 
   // Fallback listener for direct /messages/:conversationId refresh or >60 conversations
   useEffect(() => {
@@ -267,6 +282,8 @@ export const MessagesPage: React.FC = () => {
             ) : (
               conversations.map((c) => {
                 const isBuyer = currentUid === c.buyerUid;
+                const otherUid = isBuyer ? c.vendorUid : c.buyerUid;
+                const otherPresence = presenceMap[otherUid];
                 const unread = isBuyer ? c.buyerUnreadCount : c.vendorUnreadCount;
                 const title = isBuyer ? c.storeName : c.buyerName;
                 const selected = c.id === activeConv?.id;
@@ -280,6 +297,7 @@ export const MessagesPage: React.FC = () => {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className={`text-sm truncate inline-flex items-center gap-1.5 min-w-0 ${unread > 0 ? 'font-bold text-[#172C35]' : 'font-semibold text-[#172C35]'}`}>
+                        <PresenceDot presence={otherPresence} nowMs={nowMs} />
                         <span className="truncate">{title}</span>
                         {isBuyer && verifiedStoreIds.has(c.storeId) && <VerifiedBlueTick size="sm" />}
                       </p>
@@ -287,9 +305,12 @@ export const MessagesPage: React.FC = () => {
                         {formatRelativeTime(c.updatedAt)}
                       </span>
                     </div>
-                    {c.listingTitle && (
-                      <p className="text-[11px] font-medium text-[#2457D6] truncate mt-0.5">{c.listingTitle}</p>
-                    )}
+                    <div className="mt-0.5 flex items-center justify-between gap-2">
+                      <PresenceBadge presence={otherPresence} prefix={isBuyer ? 'Seller' : 'Buyer'} nowMs={nowMs} compact />
+                      {c.listingTitle && (
+                        <p className="text-[11px] font-medium text-[#2457D6] truncate">{c.listingTitle}</p>
+                      )}
+                    </div>
                     <div className="mt-1 flex items-center justify-between gap-2">
                       <p className="text-xs text-slate-500 truncate">
                         {c.lastMessageText || 'Start the conversation'}
@@ -348,10 +369,16 @@ export const MessagesPage: React.FC = () => {
                       <p className="text-sm font-bold text-[#172C35] truncate">{activeConv.buyerName}</p>
                     )}
                   </div>
+                  <DualPresenceBar
+                    sellerPresence={presenceMap[activeConv.vendorUid]}
+                    buyerPresence={presenceMap[activeConv.buyerUid]}
+                    nowMs={nowMs}
+                    className="mt-0.5"
+                  />
                   {activeConv.listingTitle && (
                     <Link
                       to={activeConv.listingUrl || '/explore'}
-                      className="text-xs font-medium text-[#2457D6] hover:underline truncate block"
+                      className="text-xs font-medium text-[#2457D6] hover:underline truncate block mt-0.5"
                     >
                       Re: {activeConv.listingTitle}
                     </Link>

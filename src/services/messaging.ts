@@ -314,8 +314,8 @@ export async function showDeviceNotification(params: {
     data: { actionUrl: targetUrl },
   };
 
-  try {
-    if ('serviceWorker' in navigator) {
+  if ('serviceWorker' in navigator) {
+    try {
       const reg =
         (await navigator.serviceWorker.getRegistration(MESSAGING_SW_SCOPE)) ||
         (await navigator.serviceWorker.getRegistration('/'));
@@ -323,7 +323,12 @@ export async function showDeviceNotification(params: {
         await reg.showNotification(params.title, options);
         return true;
       }
+    } catch {
+      // Fall through to direct Notification API
     }
+  }
+
+  try {
     const notif = new Notification(params.title, options);
     notif.onclick = () => {
       window.focus();

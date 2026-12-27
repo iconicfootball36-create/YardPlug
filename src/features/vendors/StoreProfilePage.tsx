@@ -7,14 +7,19 @@ import {
   MapPin,
   MessageSquare,
   Phone,
+  Share2,
+  ShieldAlert,
   Star,
   Store as StoreIcon,
 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { ProductCard } from '../../components/ProductCard';
+import { PresenceBadge } from '../../components/PresenceBadge';
 import { ServiceCard } from '../../components/ServiceCard';
 import { VerifiedBlueTick } from '../../components/VerificationBadge';
+import { usePresenceMap } from '../../hooks/usePresence';
+import { buildWhatsAppUrl, getStoreInquiryMessage } from '../../utils/whatsapp';
 
 export const StoreProfilePage: React.FC = () => {
   const { storeId } = useParams<{ storeId: string }>();
@@ -30,9 +35,11 @@ export const StoreProfilePage: React.FC = () => {
     userInterests,
     toggleFollowStore,
     startOrOpenConversation,
+    pushToast,
   } = useMarketplace();
 
   const store = stores.find((s) => s.id === storeId && s.status === 'active') ?? null;
+  const { presenceMap, nowMs } = usePresenceMap([store?.ownerUid]);
 
   if (!store) {
     return (
@@ -67,6 +74,29 @@ export const StoreProfilePage: React.FC = () => {
   const hasSocialUrl = Boolean(
     store.socialHandle && /^https?:\/\//i.test(store.socialHandle.trim())
   );
+  const showPublicPhone = Boolean(store.enableWhatsAppContact);
+  const whatsappUrl =
+    store.enableWhatsAppContact && store.whatsappPhone
+      ? buildWhatsAppUrl(store.whatsappPhone, getStoreInquiryMessage(store.name))
+      : '';
+
+  const handleShareStore = async () => {
+    const shareUrl = window.location.href;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: store.name, text: `Visit ${store.name} on YardPlug`, url: shareUrl });
+        return;
+      } catch {
+        // cancelled
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      pushToast('Link copied', 'Store link copied to clipboard.', 'success');
+    } catch {
+      pushToast('Copy link', shareUrl, 'info');
+    }
+  };
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-8 pb-10">
@@ -129,6 +159,7 @@ export const StoreProfilePage: React.FC = () => {
                     <Star className="w-3.5 h-3.5 fill-[#B8E34A] text-[#172C35]" />
                     {store.rating.toFixed(1)} ({store.reviewCount})
                   </span>
+                  <PresenceBadge presence={presenceMap[store.ownerUid]} prefix="Seller" nowMs={nowMs} />
                 </div>
                 {store.description && (
                   <p className="text-sm text-slate-600 leading-relaxed max-w-2xl pt-0.5">
@@ -169,10 +200,37 @@ export const StoreProfilePage: React.FC = () => {
                 <MessageSquare className="w-4 h-4" />
                 Message seller
               </button>
+              {whatsappUrl && (
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  WhatsApp
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleShareStore()}
+                className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white text-[#172C35] text-xs sm:text-sm font-semibold hover:bg-slate-50 inline-flex items-center gap-1.5"
+                aria-label="Share store"
+              >
+                <Share2 className="w-4 h-4 text-[#2457D6]" />
+                Share
+              </button>
             </div>
           </div>
 
-          {(store.address || store.businessHours || store.contactPhone || store.contactEmail || store.socialHandle) && (
+          <div className="rounded-xl bg-amber-50 border border-amber-200/80 p-3 flex items-start gap-2 text-xs text-amber-900">
+            <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              YardPlug does not currently process or guarantee direct buyer–seller payments. Always inspect items in safe public locations before paying.
+            </p>
+          </div>
+
+          {(store.address || store.businessHours || (showPublicPhone && store.contactPhone) || store.contactEmail || store.socialHandle) && (
             <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-x-6 gap-y-2.5 text-xs sm:text-sm text-slate-600">
               {store.address && (
                 <span className="inline-flex items-center gap-1.5">
@@ -186,7 +244,7 @@ export const StoreProfilePage: React.FC = () => {
                   <span>{store.businessHours}</span>
                 </span>
               )}
-              {store.contactPhone && (
+              {showPublicPhone && store.contactPhone && (
                 <a
                   href={`tel:${store.contactPhone.replace(/[^+\d]/g, '')}`}
                   className="inline-flex items-center gap-1.5 font-medium text-[#172C35] hover:text-[#2457D6]"

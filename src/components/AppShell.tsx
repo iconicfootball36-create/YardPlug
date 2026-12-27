@@ -49,7 +49,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     { to: '/', label: 'Home', Icon: Home, exact: true },
     { to: '/explore', label: 'Explore', Icon: Search, exact: false },
     { to: '/sell', label: 'Sell', Icon: Store, exact: false },
-    { to: '/orders', label: 'Orders', Icon: ShoppingBag, exact: false },
+    { to: '/messages', label: 'Messages', Icon: MessageSquare, exact: false, badge: unreadMessagesCount },
     { to: '/profile', label: 'Profile', Icon: User, exact: false },
   ];
 
@@ -241,7 +241,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-4px_20px_rgba(23,44,53,0.06)] pb-safe"
       >
         <div className="grid grid-cols-5 h-[66px] px-1">
-          {mobileNavItems.map(({ to, label, Icon, exact }) => {
+          {mobileNavItems.map(({ to, label, Icon, exact, badge }) => {
             const active = isRouteActive(to, exact);
             return (
               <Link
@@ -253,11 +253,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 }`}
               >
                 <span
-                  className={`flex items-center justify-center w-12 h-7 rounded-full transition-colors ${
+                  className={`relative flex items-center justify-center w-12 h-7 rounded-full transition-colors ${
                     active ? 'bg-[#2457D6]/12' : 'bg-transparent'
                   }`}
                 >
                   <Icon className="w-[21px] h-[21px]" strokeWidth={active ? 2.4 : 1.9} />
+                  {typeof badge === 'number' && badge > 0 && (
+                    <span className="absolute -top-1 right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-[#B8E34A] text-[#172C35] text-[9px] font-bold flex items-center justify-center leading-none">
+                      {badge > 99 ? '99+' : badge}
+                    </span>
+                  )}
                 </span>
                 <span className={`mt-1 text-[11px] leading-none whitespace-nowrap ${active ? 'font-bold text-[#2457D6]' : 'font-medium'}`}>
                   {label}

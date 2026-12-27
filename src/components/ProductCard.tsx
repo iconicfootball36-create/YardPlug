@@ -32,6 +32,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             className="transition-transform duration-300 group-hover:scale-[1.03]"
           />
         </Link>
+        {product.isSponsored && (
+          <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-[#172C35]/85 backdrop-blur-sm text-white text-[10px] font-bold uppercase tracking-wide">
+            Sponsored
+          </span>
+        )}
         <button
           type="button"
           onClick={(e) => {

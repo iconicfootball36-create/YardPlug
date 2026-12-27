@@ -7,14 +7,19 @@ import {
   Heart,
   MapPin,
   MessageSquare,
+  Share2,
+  ShieldAlert,
   Star,
 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { EmptyState } from '../../components/EmptyState';
 import { ListingVisual } from '../../components/ListingVisual';
+import { PresenceBadge } from '../../components/PresenceBadge';
 import { ServiceCard } from '../../components/ServiceCard';
 import { VerifiedBlueTick } from '../../components/VerificationBadge';
+import { usePresenceMap } from '../../hooks/usePresence';
 import { categoryLabel, formatDateUTC, formatNaira } from '../../utils/format';
+import { buildWhatsAppUrl, getServiceInquiryMessage } from '../../utils/whatsapp';
 
 export const ServiceDetailsPage: React.FC = () => {
   const { serviceId } = useParams();
@@ -31,12 +36,14 @@ export const ServiceDetailsPage: React.FC = () => {
     userInterests,
     toggleFollowStore,
     startOrOpenConversation,
+    pushToast,
   } = useMarketplace();
 
   const service = services.find((s) => s.id === serviceId);
   const serviceStore = service ? stores.find((s) => s.id === service.storeId) ?? null : null;
   const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));
   const isVerifiedVendor = service ? verifiedStoreIds.has(service.storeId) : false;
+  const { presenceMap, nowMs } = usePresenceMap([service?.ownerUid]);
   const [selectedSlot, setSelectedSlot] = useState(service?.availableSlots[0] || '');
   const [customerName, setCustomerName] = useState(profile?.displayName || '');
   const [customerPhone, setCustomerPhone] = useState(profile?.phone || '');
@@ -62,6 +69,29 @@ export const ServiceDetailsPage: React.FC = () => {
   const slotToUse = selectedSlot || service.availableSlots[0] || 'Flexible appointment';
   const isFav = favorites.includes(service.id);
   const serviceReviews = reviews.filter((r) => r.targetId === service.id);
+  const whatsappUrl =
+    serviceStore?.enableWhatsAppContact && serviceStore?.whatsappPhone
+      ? buildWhatsAppUrl(serviceStore.whatsappPhone, getServiceInquiryMessage(service.title, service.providerName))
+      : '';
+
+  const handleShare = async () => {
+    const shareUrl = window.location.href;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: service.title, text: `Check out ${service.title} on YardPlug`, url: shareUrl });
+        return;
+      } catch {
+        // cancelled
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      pushToast('Link copied', 'Service link copied to clipboard.', 'success');
+    } catch {
+      pushToast('Copy link', shareUrl, 'info');
+    }
+  };
+
   const related = services.filter((s) => s.id !== service.id && s.status === 'active').slice(0, 3);
 
   const handleBook = async (e: React.FormEvent) => {
@@ -159,6 +189,7 @@ export const ServiceDetailsPage: React.FC = () => {
                 <MapPin className="w-4 h-4 text-[#2457D6]" />
                 {service.location}
               </span>
+              <PresenceBadge presence={presenceMap[service.ownerUid]} prefix="Seller" nowMs={nowMs} />
               {isVerifiedVendor && <VerifiedBlueTick showLabel size="md" />}
             </div>
 
@@ -197,6 +228,31 @@ export const ServiceDetailsPage: React.FC = () => {
                 <MessageSquare className="w-3.5 h-3.5 text-[#2457D6]" />
                 Message provider
               </button>
+              {whatsappUrl && (
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white inline-flex items-center gap-1.5"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Chat on WhatsApp
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleShare()}
+                className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50"
+              >
+                <Share2 className="w-3.5 h-3.5 text-[#2457D6]" />
+                Share
+              </button>
+            </div>
+            <div className="rounded-xl bg-amber-50 border border-amber-200/80 p-3 flex items-start gap-2 text-[11px] text-amber-900">
+              <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                YardPlug does not currently process or guarantee payments agreed directly between buyers and service providers.
+              </p>
             </div>
           </div>
         </div>

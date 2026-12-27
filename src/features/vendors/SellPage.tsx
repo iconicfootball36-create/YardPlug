@@ -11,9 +11,11 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  CreditCard,
   ExternalLink,
   FileText,
   Globe,
+  KeyRound,
   Image as ImageIcon,
   Lock,
   Mail,
@@ -38,7 +40,9 @@ import {
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { ListingVisual } from '../../components/ListingVisual';
+import { DualPresenceBar } from '../../components/PresenceBadge';
 import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
+import { usePresenceMap } from '../../hooks/usePresence';
 import { initiateBackendPayment } from '../../services/payments';
 import {
   MAX_EVIDENCE_FILES,
@@ -102,6 +106,7 @@ export const SellPage: React.FC = () => {
     unreadMessagesCount,
     promotions,
     submitPromotion,
+    listingPackages,
     verificationRequests,
     submitBlueTickPayment,
     pushToast,
@@ -118,6 +123,8 @@ export const SellPage: React.FC = () => {
     Boolean(firebaseUser?.emailVerified)
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const [pickupCodeInput, setPickupCodeInput] = useState<Record<string, string>>({});
+  const [orderFilterTab, setOrderFilterTab] = useState<'all' | 'pending' | 'paid' | 'completed'>('all');
 
   // Stable draft application ID so evidence uploads map cleanly to the same Storage folder
   const stableAppIdRef = useRef<string>(myApplication?.id || createSafeId('app'));
@@ -183,6 +190,8 @@ export const SellPage: React.FC = () => {
   const [storeAddress, setStoreAddress] = useState(myStore?.address || '');
   const [storeHours, setStoreHours] = useState(myStore?.businessHours || '');
   const [storePhone, setStorePhone] = useState(myStore?.contactPhone || '');
+  const [storeWhatsappPhone, setStoreWhatsappPhone] = useState(myStore?.whatsappPhone || '');
+  const [storeEnableWhatsApp, setStoreEnableWhatsApp] = useState(Boolean(myStore?.enableWhatsAppContact));
   const [storeEmail, setStoreEmail] = useState(myStore?.contactEmail || '');
   const [storeSocial, setStoreSocial] = useState(myStore?.socialHandle || '');
   const [storeLogoUrl, setStoreLogoUrl] = useState(myStore?.logoUrl || '');
@@ -200,6 +209,8 @@ export const SellPage: React.FC = () => {
     setStoreAddress(myStore.address || '');
     setStoreHours(myStore.businessHours || '');
     setStorePhone(myStore.contactPhone || '');
+    setStoreWhatsappPhone(myStore.whatsappPhone || '');
+    setStoreEnableWhatsApp(Boolean(myStore.enableWhatsAppContact));
     setStoreEmail(myStore.contactEmail || '');
     setStoreSocial(myStore.socialHandle || '');
     setStoreLogoUrl(myStore.logoUrl || '');
@@ -212,10 +223,16 @@ export const SellPage: React.FC = () => {
   const [promoDays, setPromoDays] = useState('7');
   const [submittingPromo, setSubmittingPromo] = useState(false);
 
-  // Paid Blue Tick Verification (₦1,000) state
+  // Paid YardPlug Verified / Blue Tick (₦1,000 review fee) state
   const [blueTickMethod, setBlueTickMethod] = useState<VerificationPaymentMethod>('bank_transfer');
   const [blueTickRef, setBlueTickRef] = useState('');
   const [blueTickPayer, setBlueTickPayer] = useState(profile?.displayName || '');
+  const [btFullName, setBtFullName] = useState(myApplication?.fullName || profile?.displayName || '');
+  const [btIdType, setBtIdType] = useState<'student_id' | 'national_id' | 'voters_card' | 'drivers_license' | 'passport'>('student_id');
+  const [btIdNumber, setBtIdNumber] = useState('');
+  const [btIdDocUrl, setBtIdDocUrl] = useState('');
+  const [btBizProofUrl, setBtBizProofUrl] = useState('');
+  const [btCacNumber, setBtCacNumber] = useState(myApplication?.cacNumber || '');
   const [blueTickProofUrl, setBlueTickProofUrl] = useState('');
   const [blueTickError, setBlueTickError] = useState<string | null>(null);
   const [submittingBlueTick, setSubmittingBlueTick] = useState(false);
@@ -236,6 +253,21 @@ export const SellPage: React.FC = () => {
     }
     return null;
   }, [myApplication?.status, myStore?.status, profile?.vendorStatus]);
+
+  const vendorOrderPresenceUids = useMemo(() => {
+    const uids: (string | null | undefined)[] = [];
+    const matching = orders.filter(
+      (o) =>
+        (myStore && o.storeId === myStore.id) ||
+        (profile && o.vendorUid === profile.uid)
+    );
+    matching.slice(0, 10).forEach((o) => {
+      uids.push(o.vendorUid, o.buyerUid);
+    });
+    return uids;
+  }, [orders, myStore?.id, profile?.uid]);
+  const { presenceMap: orderPresenceMap, nowMs: orderPresenceNowMs } =
+    usePresenceMap(vendorOrderPresenceUids);
 
   const hydrateFromApplication = (app: VendorApplication) => {
     stableAppIdRef.current = app.id;
@@ -1423,11 +1455,20 @@ export const SellPage: React.FC = () => {
         paymentMethod: blueTickMethod,
         paymentReference: cleanRef,
         payerName: blueTickPayer.trim() || undefined,
+        fullName: btFullName.trim() || undefined,
+        idType: btIdType,
+        idNumber: btIdNumber.trim() || undefined,
+        idDocumentUrl: btIdDocUrl.trim() || undefined,
+        businessProofUrl: btBizProofUrl.trim() || undefined,
+        cacNumber: btCacNumber.trim() || undefined,
         proofImageUrl: blueTickProofUrl.trim() || undefined,
       });
       if (ok) {
         setBlueTickRef('');
         setBlueTickProofUrl('');
+        setBtIdNumber('');
+        setBtIdDocUrl('');
+        setBtBizProofUrl('');
       }
     } finally {
       setSubmittingBlueTick(false);
@@ -1734,6 +1775,31 @@ export const SellPage: React.FC = () => {
 
       {tab === 'overview' && (
         <div className="space-y-6">
+          {myOrders.filter((o) => o.status === 'pending').length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950 shadow-xs">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center font-bold shrink-0">
+                  <Bell className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="font-extrabold text-sm text-amber-900">
+                    🚨 {myOrders.filter((o) => o.status === 'pending').length} New Order(s) Awaiting Your Action!
+                  </p>
+                  <p className="text-xs text-amber-800 mt-0.5">
+                    Customers have placed orders with your store. Review items and customer contact details.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('orders')}
+                className="min-h-[40px] px-4 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition-colors shrink-0 self-start sm:self-auto"
+              >
+                View Incoming Orders
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="bg-white border border-slate-200 rounded-2xl p-5">
               <p className="text-xs font-medium text-slate-500">Order volume</p>
@@ -1771,6 +1837,41 @@ export const SellPage: React.FC = () => {
       )}
 
       {tab === 'products' && (
+        <div className="space-y-5">
+          {/* Listing Allowance & Configurable Packages */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#172C35]">
+                <span>Listing Allowance</span>
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[#2457D6] tabular-nums">
+                  {myProducts.length} / {myStore.listingAllowance ?? 10} used
+                </span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Basic store creation is free. Expand your listing limit anytime with optional admin-configured listing packages.
+              </p>
+            </div>
+            {listingPackages.filter((p) => p.isAvailable).length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {listingPackages
+                  .filter((p) => p.isAvailable)
+                  .map((pkg) => (
+                    <div
+                      key={pkg.id}
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs"
+                    >
+                      <p className="font-bold text-[#172C35]">
+                        {pkg.name} · <span className="text-[#2457D6]">{formatNaira(pkg.priceKobo)}</span>
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Up to {pkg.listingLimit} listings · {pkg.durationDays} days
+                      </p>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form onSubmit={handleAddProduct} className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5">
             <div className="flex items-center justify-between gap-2">
@@ -2003,6 +2104,7 @@ export const SellPage: React.FC = () => {
               ))
             )}
           </div>
+        </div>
         </div>
       )}
 
@@ -2248,98 +2350,273 @@ export const SellPage: React.FC = () => {
       )}
 
       {tab === 'orders' && (
-        <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
-          {myOrders.length === 0 ? (
-            <p className="p-6 text-sm text-slate-500">No incoming orders yet.</p>
-          ) : (
-            myOrders.map((order) => (
-              <div key={order.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-bold text-[#172C35]">
-                      {order.customerName}
-                    </p>
-                    <span className="text-xs text-slate-500 font-mono">
-                      #{order.id.slice(-6).toUpperCase()}
-                    </span>
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 capitalize font-medium">
-                      {order.fulfillment}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600">
-                    Phone: <a href={`tel:${order.customerPhone}`} className="text-[#2457D6] font-semibold hover:underline">{order.customerPhone}</a>
-                    {order.deliveryAddress ? ` · Deliver to: ${order.deliveryAddress}` : ''}
-                  </p>
-                  <p className="text-xs text-slate-700 font-medium">{order.itemsSummary}</p>
-                  <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
-                    <span className="text-sm font-extrabold text-[#172C35] tabular-nums">
-                      {formatNaira(order.totalKobo)}
-                    </span>
-                    <span className="font-semibold capitalize text-[#2457D6]">
-                      Status: {order.status}
-                    </span>
-                    <span className="text-slate-400">
-                      Payment: {order.paymentStatus.replace('_', ' ')}
-                    </span>
-                  </div>
-                </div>
-                {order.status === 'pending' && (
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => updateOrderStatus(order.id, 'accepted')}
-                      className="min-h-[38px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-semibold"
-                    >
-                      Accept
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateOrderStatus(order.id, 'rejected')}
-                      className="min-h-[38px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-red-700"
-                    >
-                      Reject
-                    </button>
-                  </div>
-                )}
-                {order.status === 'accepted' && (
-                  <button
-                    type="button"
-                    onClick={() => updateOrderStatus(order.id, 'preparing')}
-                    className="min-h-[38px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-semibold"
-                  >
-                    Mark preparing
-                  </button>
-                )}
-                {order.status === 'preparing' && (
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => updateOrderStatus(order.id, 'ready')}
-                      className="min-h-[38px] px-4 rounded-xl bg-[#B8E34A] text-[#172C35] text-xs font-semibold"
-                    >
-                      Ready for pickup
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateOrderStatus(order.id, 'dispatched')}
-                      className="min-h-[38px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-semibold"
-                    >
-                      Dispatched
-                    </button>
-                  </div>
-                )}
-                {(order.status === 'ready' || order.status === 'dispatched') && (
-                  <button
-                    type="button"
-                    onClick={() => updateOrderStatus(order.id, 'completed')}
-                    className="min-h-[38px] px-4 rounded-xl bg-[#172C35] text-white text-xs font-semibold"
-                  >
-                    Mark delivered
-                  </button>
-                )}
-              </div>
-            ))
-          )}
+        <div className="space-y-4">
+          {/* Order Filters and Stats */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="flex flex-wrap gap-1.5 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setOrderFilterTab('all')}
+                className={`px-3 py-1.5 rounded-xl transition-colors ${
+                  orderFilterTab === 'all'
+                    ? 'bg-[#172C35] text-white font-bold'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                All Orders ({myOrders.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrderFilterTab('pending')}
+                className={`px-3 py-1.5 rounded-xl transition-colors ${
+                  orderFilterTab === 'pending'
+                    ? 'bg-amber-600 text-white font-bold'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                Pending Action ({myOrders.filter((o) => o.status === 'pending').length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrderFilterTab('paid')}
+                className={`px-3 py-1.5 rounded-xl transition-colors ${
+                  orderFilterTab === 'paid'
+                    ? 'bg-emerald-700 text-white font-bold'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                Paid ({myOrders.filter((o) => o.paymentStatus === 'verified').length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrderFilterTab('completed')}
+                className={`px-3 py-1.5 rounded-xl transition-colors ${
+                  orderFilterTab === 'completed'
+                    ? 'bg-[#2457D6] text-white font-bold'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                Completed ({myOrders.filter((o) => o.status === 'completed').length})
+              </button>
+            </div>
+            <span className="text-xs text-slate-500 font-medium self-end sm:self-auto">
+              Total Revenue: <strong className="text-[#172C35]">{formatNaira(totalSalesKobo)}</strong>
+            </span>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 shadow-xs">
+            {myOrders.length === 0 ? (
+              <p className="p-8 text-center text-sm text-slate-500">No incoming orders yet.</p>
+            ) : (
+              myOrders
+                .filter((order) => {
+                  if (orderFilterTab === 'pending') return order.status === 'pending';
+                  if (orderFilterTab === 'paid') return order.paymentStatus === 'verified';
+                  if (orderFilterTab === 'completed') return order.status === 'completed';
+                  return true;
+                })
+                .map((order) => {
+                  const isPaid = order.paymentStatus === 'verified';
+                  const isPickup = order.fulfillment === 'pickup';
+                  const codeVal = pickupCodeInput[order.id] || '';
+
+                  return (
+                    <div key={order.id} className="p-5 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-bold text-[#172C35]">
+                              {order.customerName}
+                            </p>
+                            <span className="text-xs text-slate-500 font-mono font-bold">
+                              #{order.id.slice(-6).toUpperCase()}
+                            </span>
+                            <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 capitalize font-medium">
+                              {order.fulfillment}
+                            </span>
+                            <span
+                              className={`text-xs px-2.5 py-0.5 rounded-full font-bold ${
+                                isPaid
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : order.paymentMethod === 'pay_online'
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : 'bg-blue-100 text-blue-900'
+                              }`}
+                            >
+                              {isPaid
+                                ? '✓ Paid (Flutterwave)'
+                                : order.paymentMethod === 'pay_online'
+                                  ? '⏳ Awaiting Online Payment'
+                                  : '📦 Pay on Pickup'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 flex items-center gap-2">
+                            <span>Phone: <a href={`tel:${order.customerPhone}`} className="text-[#2457D6] font-semibold hover:underline">{order.customerPhone}</a></span>
+                            {order.deliveryAddress && <span>· Deliver to: <strong>{order.deliveryAddress}</strong></span>}
+                          </p>
+                          <div className="pt-0.5">
+                            <DualPresenceBar
+                              sellerPresence={orderPresenceMap[order.vendorUid]}
+                              buyerPresence={orderPresenceMap[order.buyerUid]}
+                              nowMs={orderPresenceNowMs}
+                            />
+                          </div>
+                        </div>
+                        <div className="text-left sm:text-right">
+                          <p className="text-base font-extrabold text-[#172C35] tabular-nums">
+                            {formatNaira(order.totalKobo)}
+                          </p>
+                          <span className="text-xs font-semibold capitalize text-[#2457D6]">
+                            Status: {order.status}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-50 border border-slate-200/70 rounded-xl p-3 text-xs text-slate-700">
+                        <span className="text-slate-500 font-medium">Items: </span>
+                        <strong className="text-[#172C35]">{order.itemsSummary}</strong>
+                      </div>
+
+                      {/* Pickup Handover Collection Code Verification */}
+                      {isPickup && order.status !== 'completed' && order.status !== 'cancelled' && (
+                        <div className="bg-[#B8E34A]/10 border border-[#B8E34A]/60 rounded-xl p-3.5 space-y-2">
+                          <p className="text-xs font-bold text-[#172C35] flex items-center gap-1.5">
+                            <KeyRound className="w-3.5 h-3.5 text-emerald-700" />
+                            Verify Customer Pickup Collection Code
+                          </p>
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input
+                              type="text"
+                              maxLength={6}
+                              placeholder="Enter buyer's 6-digit code"
+                              value={codeVal}
+                              onChange={(e) =>
+                                setPickupCodeInput((prev) => ({ ...prev, [order.id]: e.target.value.trim() }))
+                              }
+                              className="px-3 min-h-[38px] rounded-lg border border-slate-300 text-xs font-mono font-bold bg-white focus:outline-none focus:border-[#2457D6]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!codeVal) {
+                                  pushToast('Code required', 'Ask customer for their 6-digit collection code.', 'warning');
+                                  return;
+                                }
+                                if (order.pickupCode && codeVal === order.pickupCode) {
+                                  updateOrderStatus(order.id, 'completed');
+                                  pushToast('Collection Confirmed!', 'Pickup code matches. Order marked delivered.', 'success');
+                                  setPickupCodeInput((prev) => ({ ...prev, [order.id]: '' }));
+                                } else {
+                                  pushToast('Invalid code', 'The code entered does not match this order.', 'error');
+                                }
+                              }}
+                              className="min-h-[38px] px-4 rounded-lg bg-[#172C35] text-white text-xs font-bold hover:bg-slate-800 transition-colors"
+                            >
+                              Verify & Handover
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Pay-on-Pickup Direct Handover Notice */}
+                      {order.paymentMethod === 'pay_on_pickup' && !isPaid && (
+                        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+                          <div>
+                            <p className="font-bold">Direct Handover Payment</p>
+                            <p className="text-amber-800">
+                              Collect {formatNaira(order.totalKobo)} directly from the buyer upon inspection and handover. YardPlug does not currently process product payments.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Order Status Workflow Buttons */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                        <span className="text-[11px] text-slate-400">
+                          Ordered on {new Date(order.createdAt).toLocaleDateString()}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {order.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  updateOrderStatus(order.id, 'accepted');
+                                  pushToast('Order Accepted', `Order #${order.id.slice(-6).toUpperCase()} accepted.`, 'success');
+                                }}
+                                className="min-h-[36px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3]"
+                              >
+                                Accept Order
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  updateOrderStatus(order.id, 'rejected');
+                                  pushToast('Order Rejected', 'Order declined.', 'info');
+                                }}
+                                className="min-h-[36px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                          {order.status === 'accepted' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateOrderStatus(order.id, 'preparing');
+                                pushToast('Status Updated', 'Order is now being prepared.', 'info');
+                              }}
+                              className="min-h-[36px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-semibold hover:bg-[#1B46B3]"
+                            >
+                              Mark Preparing
+                            </button>
+                          )}
+                          {order.status === 'preparing' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  updateOrderStatus(order.id, 'ready');
+                                  pushToast('Ready for Pickup', 'Customer notified to come for pickup.', 'success');
+                                }}
+                                className="min-h-[36px] px-4 rounded-xl bg-[#B8E34A] text-[#172C35] text-xs font-bold hover:bg-[#a6d13e]"
+                              >
+                                Ready for Pickup
+                              </button>
+                              {order.fulfillment === 'delivery' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateOrderStatus(order.id, 'dispatched');
+                                    pushToast('Dispatched', 'Order dispatched for delivery.', 'info');
+                                  }}
+                                  className="min-h-[36px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-semibold hover:bg-[#1B46B3]"
+                                >
+                                  Dispatched
+                                </button>
+                              )}
+                            </>
+                          )}
+                          {(order.status === 'ready' || order.status === 'dispatched') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateOrderStatus(order.id, 'completed');
+                                pushToast('Order Completed', 'Order marked delivered and complete.', 'success');
+                              }}
+                              className="min-h-[36px] px-4 rounded-xl bg-[#172C35] text-white text-xs font-bold hover:bg-slate-800"
+                            >
+                              Mark Delivered
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+            )}
+          </div>
         </div>
       )}
 
@@ -2425,7 +2702,7 @@ export const SellPage: React.FC = () => {
               <Sparkles className="w-4 h-4 text-[#2457D6]" /> YardPlug Promote
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Pick one of your products or services (or enter a custom title) to submit a promotion campaign for admin review.
+              Submit a product, service, or store promotion for admin review. Approved campaigns show a clear <strong>Sponsored</strong> label alongside organic results — promotions increase visibility but do not guarantee sales.
             </p>
             {(myProducts.length > 0 || myServices.length > 0) && (
               <div>
@@ -2694,6 +2971,126 @@ export const SellPage: React.FC = () => {
                 </div>
               )}
 
+              <div className="rounded-xl bg-blue-50/70 border border-blue-200/80 p-3 text-xs text-blue-950 space-y-1">
+                <p className="font-bold">Important Review Policy</p>
+                <p className="leading-relaxed text-blue-900">
+                  Basic vendor registration and store approval are <strong>free</strong>. The optional <strong>{formatNaira(BLUE_TICK_FEE_KOBO)} YardPlug Verified</strong> fee covers manual identity and store review — payment does not guarantee automatic approval. CAC registration is <strong>optional</strong> for student entrepreneurs.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="bt-fullname" className="block text-xs font-medium text-slate-600 mb-1">
+                    Legal full name
+                  </label>
+                  <input
+                    id="bt-fullname"
+                    maxLength={100}
+                    value={btFullName}
+                    onChange={(e) => setBtFullName(e.target.value)}
+                    placeholder="As shown on your ID"
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bt-idtype" className="block text-xs font-medium text-slate-600 mb-1">
+                    ID document type
+                  </label>
+                  <select
+                    id="bt-idtype"
+                    value={btIdType}
+                    onChange={(e) => setBtIdType(e.target.value as typeof btIdType)}
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="student_id">Student ID Card</option>
+                    <option value="national_id">National ID (NIN Slip)</option>
+                    <option value="voters_card">Voter's Card</option>
+                    <option value="drivers_license">Driver's License</option>
+                    <option value="passport">International Passport</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="bt-idnum" className="block text-xs font-medium text-slate-600 mb-1">
+                    ID number (kept private)
+                  </label>
+                  <input
+                    id="bt-idnum"
+                    maxLength={64}
+                    value={btIdNumber}
+                    onChange={(e) => setBtIdNumber(e.target.value)}
+                    placeholder="ID / Matric reference"
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bt-cac" className="block text-xs font-medium text-slate-600 mb-1">
+                    CAC number (optional)
+                  </label>
+                  <input
+                    id="bt-cac"
+                    maxLength={40}
+                    value={btCacNumber}
+                    onChange={(e) => setBtCacNumber(e.target.value)}
+                    placeholder="Optional for student sellers"
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <label className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 cursor-pointer">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#2457D6]" />
+                  {btIdDocUrl ? 'Replace ID image' : 'Upload ID image'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        setBtIdDocUrl(await compressListingImage(file));
+                      } catch (err) {
+                        setBlueTickError(err instanceof Error ? err.message : 'Could not load ID image.');
+                      }
+                    }}
+                  />
+                </label>
+                <label className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 cursor-pointer">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#2457D6]" />
+                  {btBizProofUrl ? 'Replace store proof' : 'Upload business/store proof (optional)'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        setBtBizProofUrl(await compressListingImage(file));
+                      } catch (err) {
+                        setBlueTickError(err instanceof Error ? err.message : 'Could not load proof image.');
+                      }
+                    }}
+                  />
+                </label>
+              </div>
+              {(btIdDocUrl || btBizProofUrl) && (
+                <div className="flex flex-wrap gap-3">
+                  {btIdDocUrl && (
+                    <img src={btIdDocUrl} alt="ID preview" className="h-20 w-auto rounded-lg border border-slate-200 object-cover" />
+                  )}
+                  {btBizProofUrl && (
+                    <img src={btBizProofUrl} alt="Business proof preview" className="h-20 w-auto rounded-lg border border-slate-200 object-cover" />
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="bt-payer" className="block text-xs font-medium text-slate-600 mb-1">
@@ -2829,6 +3226,8 @@ export const SellPage: React.FC = () => {
                   address: storeAddress.trim(),
                   businessHours: storeHours.trim(),
                   contactPhone: storePhone.trim(),
+                  whatsappPhone: storeWhatsappPhone.trim(),
+                  enableWhatsAppContact: storeEnableWhatsApp,
                   contactEmail: storeEmail.trim(),
                   socialHandle: storeSocial.trim(),
                   logoUrl: cleanLogo,
@@ -3090,7 +3489,7 @@ export const SellPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-phone">
-                  Public phone / WhatsApp
+                  Store phone (private unless WhatsApp enabled)
                 </label>
                 <input
                   id="st-phone"
@@ -3115,6 +3514,42 @@ export const SellPage: React.FC = () => {
                   className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
                 />
               </div>
+            </div>
+
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-[#172C35]">WhatsApp Direct Contact</p>
+                  <p className="text-[11px] text-slate-600">
+                    When disabled, your phone number stays hidden from public store and listing pages.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#172C35] cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={storeEnableWhatsApp}
+                    onChange={(e) => setStoreEnableWhatsApp(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-600"
+                  />
+                  Enable
+                </label>
+              </div>
+              {storeEnableWhatsApp && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="st-wa">
+                    WhatsApp number (Nigerian or international format)
+                  </label>
+                  <input
+                    id="st-wa"
+                    type="tel"
+                    maxLength={32}
+                    value={storeWhatsappPhone}
+                    onChange={(e) => setStoreWhatsappPhone(e.target.value)}
+                    placeholder="e.g., 0803 123 4567 or +2348031234567"
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-emerald-200 bg-white text-sm"
+                  />
+                </div>
+              )}
             </div>
 
             <div>

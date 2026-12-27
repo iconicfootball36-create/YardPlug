@@ -437,6 +437,17 @@
       },
       "required": ["id", "buyerUid", "buyerName", "vendorUid", "storeId", "storeName", "buyerUnreadCount", "vendorUnreadCount", "createdAt", "updatedAt"]
     },
+    "UserPresence": {
+      "title": "UserPresence",
+      "description": "Minimal non-PII online/active status record for buyers and sellers",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "isOnline": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "isOnline", "lastActiveAt"]
+    },
     "Message": {
       "title": "Message",
       "description": "Individual message inside a conversation subcollection",
@@ -561,6 +572,7 @@
     "/notificationDeliveryLogs/{logId}": { "schema": { "$ref": "#/entities/NotificationDeliveryLog" }, "description": "Delivery logs (backend writes, admin reads)" },
     "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Buyer-seller conversations" },
     "/conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Real-time messages inside a conversation" },
+    "/userPresence/{userId}": { "schema": { "$ref": "#/entities/UserPresence" }, "description": "Non-PII buyer and seller online/active timestamps" },
     "/promotions/{promotionId}": { "schema": { "$ref": "#/entities/Promotion" }, "description": "YardPlug Promote seller campaigns" },
     "/verificationRequests/{requestId}": { "schema": { "$ref": "#/entities/VerificationRequest" }, "description": "Paid ₦1,000 Blue Tick seller verification requests" },
     "/carts/{userId}": { "schema": { "$ref": "#/entities/CartSnapshot" }, "description": "Active cart snapshot for abandoned cart reminders" },

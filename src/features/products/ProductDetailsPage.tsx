@@ -8,15 +8,20 @@ import {
   MessageSquare,
   Minus,
   Plus,
+  Share2,
+  ShieldAlert,
   ShoppingBag,
   Star,
 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { EmptyState } from '../../components/EmptyState';
 import { ListingVisual } from '../../components/ListingVisual';
+import { PresenceBadge } from '../../components/PresenceBadge';
 import { ProductCard } from '../../components/ProductCard';
 import { VerifiedBlueTick } from '../../components/VerificationBadge';
+import { usePresenceMap } from '../../hooks/usePresence';
 import { categoryLabel, formatDateUTC, formatNaira } from '../../utils/format';
+import { buildWhatsAppUrl, getProductInquiryMessage } from '../../utils/whatsapp';
 
 export const ProductDetailsPage: React.FC = () => {
   const { productId } = useParams();
@@ -34,12 +39,14 @@ export const ProductDetailsPage: React.FC = () => {
     toggleFollowStore,
     startOrOpenConversation,
     profile,
+    pushToast,
   } = useMarketplace();
 
   const product = products.find((p) => p.id === productId);
   const productStore = product ? stores.find((s) => s.id === product.storeId) ?? null : null;
   const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));
   const isVerifiedVendor = product ? verifiedStoreIds.has(product.storeId) : false;
+  const { presenceMap, nowMs } = usePresenceMap([product?.ownerUid]);
   const [qty, setQty] = useState(1);
   const [activeImg, setActiveImg] = useState(0);
   const [reviewRating, setReviewRating] = useState(5);
@@ -72,6 +79,32 @@ export const ProductDetailsPage: React.FC = () => {
     addToCart(product, qty);
   };
 
+  const whatsappUrl =
+    productStore?.enableWhatsAppContact && productStore?.whatsappPhone
+      ? buildWhatsAppUrl(
+          productStore.whatsappPhone,
+          getProductInquiryMessage(product.title, product.vendorName)
+        )
+      : '';
+
+  const handleShare = async () => {
+    const shareUrl = window.location.href;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: product.title, text: `Check out ${product.title} on YardPlug`, url: shareUrl });
+        return;
+      } catch {
+        // user cancelled or unavailable
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      pushToast('Link copied', 'Product link copied to clipboard.', 'success');
+    } catch {
+      pushToast('Copy link', shareUrl, 'info');
+    }
+  };
+
   const handleBuyNow = () => {
     addToCart(product, qty);
     navigate('/checkout');
@@ -102,14 +135,24 @@ export const ProductDetailsPage: React.FC = () => {
           <ArrowLeft className="w-4 h-4" />
           Back to products
         </Link>
-        <button
-          type="button"
-          onClick={() => setReportOpen((v) => !v)}
-          className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#172C35]"
-        >
-          <Flag className="w-3.5 h-3.5" />
-          Report
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => void handleShare()}
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#2457D6]"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            Share
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportOpen((v) => !v)}
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#172C35]"
+          >
+            <Flag className="w-3.5 h-3.5" />
+            Report
+          </button>
+        </div>
       </div>
 
       {reportOpen && (
@@ -204,10 +247,13 @@ export const ProductDetailsPage: React.FC = () => {
                     </span>
                     {isVerifiedVendor && <VerifiedBlueTick showLabel size="md" />}
                   </div>
-                  <p className="text-xs text-slate-500 inline-flex items-center gap-1 mt-0.5">
+                  <p className="text-xs text-slate-500 inline-flex items-center gap-1 mt-0.5 flex-wrap">
                     <MapPin className="w-3 h-3" />
                     {product.location} · ★ {product.rating.toFixed(1)} ({product.reviewCount}) · View store
                   </p>
+                  <div className="mt-1">
+                    <PresenceBadge presence={presenceMap[product.ownerUid]} prefix="Seller" nowMs={nowMs} />
+                  </div>
                 </div>
               </Link>
               <div className="grid grid-cols-2 gap-2">
@@ -244,6 +290,17 @@ export const ProductDetailsPage: React.FC = () => {
                   Message seller
                 </button>
               </div>
+              {whatsappUrl && (
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Chat on WhatsApp
+                </a>
+              )}
             </div>
 
             <p className="text-sm text-slate-600 leading-relaxed">{product.description}</p>
@@ -276,10 +333,9 @@ export const ProductDetailsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={handleBuyNow}
-                disabled={product.stock <= 0}
-                className="w-full min-h-[48px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors disabled:opacity-40"
+                className="w-full min-h-[48px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors"
               >
-                Buy now · {formatNaira(product.priceKobo * qty)}
+                Buy Now (Coming Soon) · Notify Me
               </button>
               <div className="grid grid-cols-5 gap-2.5">
                 <button
@@ -289,7 +345,7 @@ export const ProductDetailsPage: React.FC = () => {
                   className="col-span-4 min-h-[46px] rounded-xl bg-[#F5F7FA] border border-slate-200 text-[#172C35] text-sm font-semibold hover:bg-slate-100 transition-colors disabled:opacity-40 inline-flex items-center justify-center gap-2"
                 >
                   <ShoppingBag className="w-4 h-4" />
-                  Add to cart
+                  Save to cart
                 </button>
                 <button
                   type="button"
@@ -299,6 +355,12 @@ export const ProductDetailsPage: React.FC = () => {
                 >
                   <Heart className={`w-5 h-5 ${isFav ? 'fill-[#2457D6] text-[#2457D6]' : 'text-[#172C35]'}`} />
                 </button>
+              </div>
+              <div className="rounded-xl bg-amber-50 border border-amber-200/80 p-3 flex items-start gap-2 text-[11px] text-amber-900">
+                <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  Integrated checkout is coming soon. YardPlug does not currently process or guarantee payments made directly between buyers and sellers.
+                </p>
               </div>
             </div>
           </div>

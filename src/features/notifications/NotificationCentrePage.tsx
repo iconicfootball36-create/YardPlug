@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   BellOff,
+  BellRing,
   CalendarClock,
   CheckCheck,
   MessageSquare,
@@ -49,12 +50,14 @@ export const NotificationCentrePage: React.FC = () => {
     markAllNotificationsRead,
     deleteNotification,
     clearAllNotifications,
+    sendTestNotification,
   } = useMarketplace();
   const isInitialLoading = !authReady || (notificationsLoading && notifications.length === 0);
   const navigate = useNavigate();
   const [filter, setFilter] = useState<NotificationFilterTab>('all');
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [sendingTest, setSendingTest] = useState(false);
 
   const filtered = useMemo(
     () => notifications.filter((n) => matchesNotificationFilter(n.category, filter)),
@@ -127,6 +130,19 @@ export const NotificationCentrePage: React.FC = () => {
               </button>
             )
           )}
+          <button
+            type="button"
+            disabled={sendingTest}
+            onClick={async () => {
+              setSendingTest(true);
+              await sendTestNotification();
+              setSendingTest(false);
+            }}
+            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <BellRing className="w-4 h-4 text-[#2457D6]" />
+            {sendingTest ? 'Sending…' : 'Test alert'}
+          </button>
           <Link
             to="/settings/notifications"
             className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50"

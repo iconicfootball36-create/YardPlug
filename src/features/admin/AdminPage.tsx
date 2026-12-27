@@ -37,9 +37,9 @@ import {
   VendorApplicationStatus,
   VendorInternalNote,
 } from '../../types/marketplace';
-import { BLUE_TICK_FEE_KOBO, NIGERIA_LOCATIONS, formatDateUTC, formatNaira } from '../../utils/format';
+import { BLUE_TICK_FEE_KOBO, NIGERIA_LOCATIONS, formatDateUTC, formatNaira, nairaToKobo } from '../../utils/format';
 
-type AdminTab = 'analytics' | 'vendors' | 'bluetick' | 'promotions' | 'campaigns' | 'listings' | 'reports' | 'logs';
+type AdminTab = 'analytics' | 'vendors' | 'bluetick' | 'promotions' | 'packages' | 'waitlist' | 'campaigns' | 'listings' | 'reports' | 'logs';
 type DateFilter = 'all' | 'today' | '7d' | '30d';
 
 export const AdminPage: React.FC = () => {
@@ -64,6 +64,11 @@ export const AdminPage: React.FC = () => {
     restoreVendor,
     addVendorInternalNote,
     moderateListing,
+    toggleListingSponsored,
+    listingPackages,
+    saveListingPackage,
+    deleteListingPackage,
+    checkoutWaitlist,
     resolveReport,
     updatePromotionStatus,
     createNotificationCampaign,
@@ -81,6 +86,15 @@ export const AdminPage: React.FC = () => {
   const [campScheduledAt, setCampScheduledAt] = useState('');
   const [rejectNote, setRejectNote] = useState('');
   const [blueTickDeclineNote, setBlueTickDeclineNote] = useState('');
+  const [blueTickAdminNote, setBlueTickAdminNote] = useState('');
+  const [pkgName, setPkgName] = useState('');
+  const [pkgDesc, setPkgDesc] = useState('');
+  const [pkgPriceNaira, setPkgPriceNaira] = useState('2500');
+  const [pkgLimit, setPkgLimit] = useState('25');
+  const [pkgDays, setPkgDays] = useState('30');
+  const [pkgSort, setPkgSort] = useState('1');
+  const [pkgAvailable, setPkgAvailable] = useState(true);
+  const [editingPkgId, setEditingPkgId] = useState<string | null>(null);
 
   // Vendor applications filters & inspection modal
   const [appSearch, setAppSearch] = useState('');
@@ -379,8 +393,10 @@ export const AdminPage: React.FC = () => {
           [
             ['analytics', 'Analytics'],
             ['vendors', `Applications (${actionableCount})`],
-            ['bluetick', `Blue Tick (${pendingBlueTickCount})`],
+            ['bluetick', `Verified (${pendingBlueTickCount})`],
             ['promotions', `Promotions (${promotions.filter((p) => p.status === 'pending').length})`],
+            ['packages', `Packages (${listingPackages.length})`],
+            ['waitlist', `Waitlist (${checkoutWaitlist.length})`],
             ['campaigns', 'Campaigns'],
             ['listings', 'Listings'],
             ['reports', `Reports (${realReports.length})`],
@@ -577,21 +593,30 @@ export const AdminPage: React.FC = () => {
 
       {tab === 'bluetick' && (
         <div className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div className="flex-1">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
               <label htmlFor="bt-decline-note" className="block text-xs font-medium text-slate-600 mb-1">
-                Optional decline note (shown to seller if payment cannot be verified)
+                Decline reason (shown to seller if not approved)
               </label>
               <input
                 id="bt-decline-note"
                 value={blueTickDeclineNote}
                 onChange={(e) => setBlueTickDeclineNote(e.target.value)}
-                placeholder="e.g., Transfer reference not found — please recheck and upload receipt"
+                placeholder="e.g., ID blurry or transfer reference not found"
                 className="w-full min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-sm"
               />
             </div>
-            <div className="text-xs text-slate-500 shrink-0">
-              Fee: <span className="font-bold text-[#172C35] tabular-nums">{formatNaira(BLUE_TICK_FEE_KOBO)}</span>
+            <div>
+              <label htmlFor="bt-admin-note" className="block text-xs font-medium text-slate-600 mb-1">
+                Internal admin note (optional, private audit record)
+              </label>
+              <input
+                id="bt-admin-note"
+                value={blueTickAdminNote}
+                onChange={(e) => setBlueTickAdminNote(e.target.value)}
+                placeholder="e.g., Verified Student ID & bank alert matched"
+                className="w-full min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-sm"
+              />
             </div>
           </div>
 
@@ -632,20 +657,56 @@ export const AdminPage: React.FC = () => {
                         <span className="font-mono font-semibold text-[#172C35]">{req.paymentReference}</span>
                         {req.payerName ? ` · Payer: ${req.payerName}` : ''}
                       </p>
+                      {(req.fullName || req.idType || req.idNumber || req.cacNumber) && (
+                        <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 inline-flex flex-wrap gap-x-3 gap-y-0.5">
+                          {req.fullName && <span>Name: <strong>{req.fullName}</strong></span>}
+                          {req.idType && <span>ID Type: <strong className="capitalize">{req.idType.replace('_', ' ')}</strong></span>}
+                          {req.idNumber && <span>ID #: <strong className="font-mono">{req.idNumber}</strong></span>}
+                          {req.cacNumber && <span>CAC: <strong className="font-mono">{req.cacNumber}</strong></span>}
+                        </p>
+                      )}
                       <p className="text-[11px] text-slate-500">
                         Submitted {formatDateUTC(req.createdAt)}
                         {req.reviewedAt ? ` · Reviewed ${formatDateUTC(req.reviewedAt)}` : ''}
                       </p>
+                      {req.adminNote && (
+                        <p className="text-[11px] text-slate-600 italic">Internal note: {req.adminNote}</p>
+                      )}
                       {req.rejectionReason && (
                         <p className="text-xs text-rose-700">Decline note: {req.rejectionReason}</p>
                       )}
-                      {req.proofImageUrl && (
-                        <div className="pt-1">
-                          <img
-                            src={req.proofImageUrl}
-                            alt={`Receipt for ${req.storeName}`}
-                            className="h-24 w-auto rounded-xl border border-slate-200 object-cover"
-                          />
+                      {(req.proofImageUrl || req.idDocumentUrl || req.businessProofUrl) && (
+                        <div className="pt-1 flex flex-wrap gap-3">
+                          {req.idDocumentUrl && (
+                            <div>
+                              <p className="text-[10px] font-semibold text-slate-500 mb-0.5">ID Document</p>
+                              <img
+                                src={req.idDocumentUrl}
+                                alt={`ID for ${req.storeName}`}
+                                className="h-24 w-auto rounded-xl border border-slate-200 object-cover"
+                              />
+                            </div>
+                          )}
+                          {req.businessProofUrl && (
+                            <div>
+                              <p className="text-[10px] font-semibold text-slate-500 mb-0.5">Business Proof</p>
+                              <img
+                                src={req.businessProofUrl}
+                                alt={`Business proof for ${req.storeName}`}
+                                className="h-24 w-auto rounded-xl border border-slate-200 object-cover"
+                              />
+                            </div>
+                          )}
+                          {req.proofImageUrl && (
+                            <div>
+                              <p className="text-[10px] font-semibold text-slate-500 mb-0.5">Payment Receipt</p>
+                              <img
+                                src={req.proofImageUrl}
+                                alt={`Receipt for ${req.storeName}`}
+                                className="h-24 w-auto rounded-xl border border-slate-200 object-cover"
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -656,16 +717,22 @@ export const AdminPage: React.FC = () => {
                           type="button"
                           disabled={busyAction !== null}
                           onClick={() =>
-                            void runDecision(`bt_approve_${req.id}`, () =>
-                              reviewBlueTickPayment(req.id, 'approved')
-                            )
+                            void runDecision(`bt_approve_${req.id}`, async () => {
+                              await reviewBlueTickPayment(
+                                req.id,
+                                'approved',
+                                undefined,
+                                blueTickAdminNote.trim() || undefined
+                              );
+                              setBlueTickAdminNote('');
+                            })
                           }
                           className="min-h-[38px] px-4 rounded-xl bg-[#1D9BF0] text-white text-xs font-bold hover:bg-[#1786D3] disabled:opacity-60 inline-flex items-center gap-1.5"
                         >
                           <BadgeCheck className="w-4 h-4" />
                           {busyAction === `bt_approve_${req.id}`
-                            ? 'Confirming…'
-                            : `Confirm ${formatNaira(BLUE_TICK_FEE_KOBO)} & Grant Blue Tick`}
+                            ? 'Approving…'
+                            : 'Approve & Grant Blue Tick'}
                         </button>
                         <button
                           type="button"
@@ -675,9 +742,11 @@ export const AdminPage: React.FC = () => {
                               await reviewBlueTickPayment(
                                 req.id,
                                 'rejected',
-                                blueTickDeclineNote.trim() || undefined
+                                blueTickDeclineNote.trim() || undefined,
+                                blueTickAdminNote.trim() || undefined
                               );
                               setBlueTickDeclineNote('');
+                              setBlueTickAdminNote('');
                             })
                           }
                           className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
@@ -970,7 +1039,22 @@ export const AdminPage: React.FC = () => {
                       Product · {p.vendorName} · {formatNaira(p.priceKobo)} · {p.status}
                     </p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !p.isSponsored;
+                        void toggleListingSponsored('product', p.id, next);
+                        setRealProducts((prev) => prev.map((x) => (x.id === p.id ? { ...x, isSponsored: next } : x)));
+                      }}
+                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold ${
+                        p.isSponsored
+                          ? 'border-[#172C35] bg-[#172C35] text-white'
+                          : 'border-slate-200 bg-white text-[#172C35]'
+                      }`}
+                    >
+                      {p.isSponsored ? 'Sponsored ✓' : 'Mark Sponsored'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => void moderateListing('product', p.id, p.status === 'active' ? 'paused' : 'active')}
@@ -996,7 +1080,22 @@ export const AdminPage: React.FC = () => {
                       Service · {s.providerName} · From {formatNaira(s.startingPriceKobo)} · {s.status}
                     </p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !s.isSponsored;
+                        void toggleListingSponsored('service', s.id, next);
+                        setRealServices((prev) => prev.map((x) => (x.id === s.id ? { ...x, isSponsored: next } : x)));
+                      }}
+                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold ${
+                        s.isSponsored
+                          ? 'border-[#172C35] bg-[#172C35] text-white'
+                          : 'border-slate-200 bg-white text-[#172C35]'
+                      }`}
+                    >
+                      {s.isSponsored ? 'Sponsored ✓' : 'Mark Sponsored'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => void moderateListing('service', s.id, s.status === 'active' ? 'paused' : 'active')}
@@ -1015,6 +1114,209 @@ export const AdminPage: React.FC = () => {
                 </div>
               ))}
             </>
+          )}
+        </div>
+      )}
+
+      {tab === 'packages' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const ok = await saveListingPackage({
+                id: editingPkgId || `pkg_${Date.now()}`,
+                name: pkgName,
+                description: pkgDesc,
+                priceKobo: nairaToKobo(Math.max(0, Number(pkgPriceNaira) || 0)),
+                listingLimit: Math.max(1, Number(pkgLimit) || 10),
+                durationDays: Math.max(1, Number(pkgDays) || 30),
+                isAvailable: pkgAvailable,
+                sortOrder: Math.max(0, Number(pkgSort) || 1),
+              });
+              if (ok) {
+                setEditingPkgId(null);
+                setPkgName('');
+                setPkgDesc('');
+                setPkgPriceNaira('2500');
+                setPkgLimit('25');
+                setPkgDays('30');
+                setPkgSort(String(listingPackages.length + 1));
+                setPkgAvailable(true);
+              }
+            }}
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-[#172C35]">
+                {editingPkgId ? 'Edit listing package' : 'Create listing package'}
+              </h2>
+              {editingPkgId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingPkgId(null);
+                    setPkgName('');
+                    setPkgDesc('');
+                  }}
+                  className="text-xs font-semibold text-slate-500"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+            <p className="text-xs text-slate-500">
+              Configure vendor listing packages dynamically in Firestore. Prices are stored in integer kobo and never hardcoded.
+            </p>
+            <input
+              required
+              minLength={2}
+              maxLength={100}
+              value={pkgName}
+              onChange={(e) => setPkgName(e.target.value)}
+              placeholder="Package name (e.g., Campus Growth)"
+              className="w-full min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-sm"
+            />
+            <input
+              maxLength={300}
+              value={pkgDesc}
+              onChange={(e) => setPkgDesc(e.target.value)}
+              placeholder="Short description (optional)"
+              className="w-full min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-sm"
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Price (₦)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={pkgPriceNaira}
+                  onChange={(e) => setPkgPriceNaira(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Listing limit</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10000}
+                  value={pkgLimit}
+                  onChange={(e) => setPkgLimit(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Duration (days)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={pkgDays}
+                  onChange={(e) => setPkgDays(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Sort order</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={pkgSort}
+                  onChange={(e) => setPkgSort(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                />
+              </div>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#172C35] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pkgAvailable}
+                onChange={(e) => setPkgAvailable(e.target.checked)}
+                className="w-4 h-4 accent-[#2457D6]"
+              />
+              Available to vendors
+            </label>
+            <button
+              type="submit"
+              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3]"
+            >
+              {editingPkgId ? 'Update package' : 'Save package'}
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
+            {listingPackages.length === 0 ? (
+              <p className="p-6 text-sm text-slate-500">No configurable listing packages created yet.</p>
+            ) : (
+              listingPackages.map((pkg) => (
+                <div key={pkg.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-bold text-[#172C35]">
+                      {pkg.name}{' '}
+                      <span className="text-[#2457D6] tabular-nums">· {formatNaira(pkg.priceKobo)}</span>
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Up to {pkg.listingLimit} listings · {pkg.durationDays} days ·{' '}
+                      {pkg.isAvailable ? 'Active' : 'Hidden'}
+                    </p>
+                    {pkg.description && <p className="text-xs text-slate-600 mt-0.5">{pkg.description}</p>}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPkgId(pkg.id);
+                        setPkgName(pkg.name);
+                        setPkgDesc(pkg.description || '');
+                        setPkgPriceNaira(String(Math.round(pkg.priceKobo / 100)));
+                        setPkgLimit(String(pkg.listingLimit));
+                        setPkgDays(String(pkg.durationDays));
+                        setPkgSort(String(pkg.sortOrder));
+                        setPkgAvailable(pkg.isAvailable);
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteListingPackage(pkg.id)}
+                      className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-rose-700"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'waitlist' && (
+        <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
+          <div className="p-4 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-[#172C35]">
+              Checkout Coming Soon Waitlist ({checkoutWaitlist.length})
+            </h2>
+            <span className="text-xs text-slate-500">Latest 100 signups</span>
+          </div>
+          {checkoutWaitlist.length === 0 ? (
+            <p className="p-6 text-sm text-slate-500">No waitlist subscriptions yet.</p>
+          ) : (
+            checkoutWaitlist.map((entry) => (
+              <div key={entry.id} className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-[#172C35]">{entry.email || entry.phone}</p>
+                  {entry.phone && entry.email && <p className="text-slate-500">{entry.phone}</p>}
+                </div>
+                <div className="text-right text-slate-500">
+                  <p className="capitalize">{entry.notifyPreferences.replace('_', ' ')}</p>
+                  <p>{formatDateUTC(entry.createdAt)}</p>
+                </div>
+              </div>
+            ))
           )}
         </div>
       )}

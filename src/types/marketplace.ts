@@ -11,7 +11,7 @@ export type VendorType = 'individual' | 'registered_business';
 export type ListingStatus = 'active' | 'draft' | 'paused' | 'removed';
 export type OrderStatus = 'pending' | 'accepted' | 'preparing' | 'ready' | 'dispatched' | 'completed' | 'cancelled' | 'rejected';
 export type BookingStatus = 'requested' | 'confirmed' | 'rescheduled' | 'completed' | 'cancelled' | 'rejected';
-export type PaymentMethod = 'flutterwave_pending' | 'pay_on_pickup';
+export type PaymentMethod = 'flutterwave_pending' | 'pay_on_pickup' | 'pay_online';
 export type PaymentStatus = 'unpaid' | 'pending_verification' | 'verified';
 export type FulfillmentType = 'delivery' | 'pickup';
 export type CategorySlug =
@@ -107,6 +107,10 @@ export interface Store {
   reviewCount: number;
   status: 'active' | 'suspended';
   accentTone?: 'blue' | 'lime' | 'charcoal' | 'slate';
+  whatsappPhone?: string;
+  enableWhatsAppContact?: boolean;
+  listingAllowance?: number;
+  activePackageId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -136,6 +140,7 @@ export interface Product {
   rating: number;
   reviewCount: number;
   status: ListingStatus;
+  isSponsored?: boolean;
   visualVariant?: 'apparel' | 'leather' | 'food' | 'audio' | 'groceries' | 'books' | 'home' | 'beauty';
   createdAt: string;
   updatedAt: string;
@@ -157,6 +162,7 @@ export interface Service {
   rating: number;
   reviewCount: number;
   status: ListingStatus;
+  isSponsored?: boolean;
   visualVariant?: 'braids' | 'barber' | 'makeup' | 'photo' | 'laundry' | 'repair' | 'tailor' | 'lashes';
   createdAt: string;
   updatedAt: string;
@@ -194,6 +200,8 @@ export interface Order {
   status: OrderStatus;
   itemsCount: number;
   itemsSummary: string;
+  pickupCode?: string;
+  deliveryInformation?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -363,6 +371,12 @@ export interface ChatMessage {
   createdAt: string;
 }
 
+export interface UserPresence {
+  uid: string;
+  isOnline: boolean;
+  lastActiveAt: string;
+}
+
 export type PromotionStatus = 'pending' | 'approved' | 'rejected' | 'active' | 'ended';
 
 export interface Promotion {
@@ -391,13 +405,43 @@ export interface VerificationRequest {
   paymentMethod: VerificationPaymentMethod;
   paymentReference: string;
   payerName?: string;
+  fullName?: string;
+  idType?: 'student_id' | 'national_id' | 'voters_card' | 'drivers_license' | 'passport';
+  idNumber?: string;
+  idDocumentUrl?: string;
+  selfieUrl?: string;
+  businessProofUrl?: string;
+  cacNumber?: string;
   proofImageUrl?: string;
   status: VerificationRequestStatus;
   rejectionReason?: string;
+  adminNote?: string;
   reviewedBy?: string;
   reviewedAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ListingPackage {
+  id: string;
+  name: string;
+  description: string;
+  priceKobo: number;
+  listingLimit: number;
+  durationDays: number;
+  isAvailable: boolean;
+  isPopular?: boolean;
+  sortOrder: number;
+}
+
+export interface CheckoutWaitlistEntry {
+  id: string;
+  userId?: string;
+  email: string;
+  phone?: string;
+  notifyPreferences: 'email' | 'in_app' | 'both';
+  source: 'checkout_page' | 'product_page' | 'cart_page';
+  createdAt: string;
 }
 
 export interface CartSnapshot {
@@ -417,6 +461,41 @@ export interface Report {
   reason: string;
   status: 'open' | 'reviewed' | 'resolved';
   createdAt: string;
+}
+
+export type DisputeStatus = 'open' | 'under_review' | 'resolved' | 'closed';
+export type RefundStatus = 'requested' | 'under_review' | 'approved' | 'processing' | 'successful' | 'failed' | 'rejected';
+
+export interface Dispute {
+  id: string;
+  orderId: string;
+  buyerUid: string;
+  vendorUid: string;
+  reason: string;
+  description: string;
+  evidenceUrl?: string;
+  sellerResponse?: string;
+  status: DisputeStatus;
+  adminNotes?: string;
+  resolution?: string;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface Refund {
+  id: string;
+  orderId: string;
+  paymentId?: string;
+  buyerUid: string;
+  vendorUid: string;
+  amountKobo: number;
+  reason: string;
+  status: RefundStatus;
+  providerRefundReference?: string;
+  rejectionReason?: string;
+  requestedAt: string;
+  processedAt?: string;
+  reviewedBy?: string;
 }
 
 export interface AdminAuditLog {

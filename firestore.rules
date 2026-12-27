@@ -183,7 +183,7 @@ service cloud.firestore {
 
     function isValidStore(data, storeId) {
       return data.keys().hasAll(['id', 'ownerUid', 'name', 'category', 'location', 'verified', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'ownerUid', 'name', 'tagline', 'description', 'category', 'location', 'address', 'businessHours', 'contactPhone', 'contactEmail', 'socialHandle', 'logoUrl', 'bannerUrl', 'verified', 'verifiedPaidAt', 'rating', 'reviewCount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'name', 'tagline', 'description', 'category', 'location', 'address', 'businessHours', 'contactPhone', 'contactEmail', 'socialHandle', 'logoUrl', 'bannerUrl', 'verified', 'verifiedPaidAt', 'rating', 'reviewCount', 'status', 'whatsappPhone', 'enableWhatsAppContact', 'listingAllowance', 'activePackageId', 'createdAt', 'updatedAt']) &&
         data.id == storeId &&
         isValidId(data.ownerUid) &&
         isNonEmptyStr(data.name, 2, 100) &&
@@ -196,6 +196,10 @@ service cloud.firestore {
         isOptionalStr(data, 'contactPhone', 32) &&
         isOptionalStr(data, 'contactEmail', 160) &&
         isOptionalStr(data, 'socialHandle', 120) &&
+        isOptionalStr(data, 'whatsappPhone', 32) &&
+        (!('enableWhatsAppContact' in data) || data.enableWhatsAppContact is bool) &&
+        (!('listingAllowance' in data) || isNonNegativeInt(data.listingAllowance, 10000)) &&
+        isOptionalStr(data, 'activePackageId', 64) &&
         isOptionalListingImage(data, 'logoUrl') &&
         isOptionalListingImage(data, 'bannerUrl') &&
         data.verified is bool &&
@@ -219,7 +223,7 @@ service cloud.firestore {
 
     function isValidProduct(data, productId) {
       return data.keys().hasAll(['id', 'storeId', 'ownerUid', 'vendorName', 'title', 'description', 'category', 'priceKobo', 'stock', 'location', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'storeId', 'ownerUid', 'vendorName', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'rating', 'reviewCount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'storeId', 'ownerUid', 'vendorName', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'rating', 'reviewCount', 'status', 'isSponsored', 'createdAt', 'updatedAt']) &&
         data.id == productId &&
         isValidId(data.storeId) &&
         isValidId(data.ownerUid) &&
@@ -235,6 +239,7 @@ service cloud.firestore {
         (!('gallery' in data) || (data.gallery is list && data.gallery.size() <= 8 && (data.gallery.size() == 0 || data.gallery[0] is string))) &&
         (!('rating' in data) || isValidRating(data.rating)) &&
         (!('reviewCount' in data) || isNonNegativeInt(data.reviewCount, 1000000)) &&
+        (!('isSponsored' in data) || data.isSponsored is bool) &&
         data.status in ['active', 'draft', 'paused', 'removed'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -242,7 +247,7 @@ service cloud.firestore {
 
     function isValidService(data, serviceId) {
       return data.keys().hasAll(['id', 'storeId', 'ownerUid', 'providerName', 'title', 'description', 'category', 'startingPriceKobo', 'location', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'storeId', 'ownerUid', 'providerName', 'title', 'description', 'category', 'startingPriceKobo', 'durationMinutes', 'location', 'imageUrl', 'availableSlots', 'rating', 'reviewCount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'storeId', 'ownerUid', 'providerName', 'title', 'description', 'category', 'startingPriceKobo', 'durationMinutes', 'location', 'imageUrl', 'availableSlots', 'rating', 'reviewCount', 'status', 'isSponsored', 'createdAt', 'updatedAt']) &&
         data.id == serviceId &&
         isValidId(data.storeId) &&
         isValidId(data.ownerUid) &&
@@ -257,6 +262,7 @@ service cloud.firestore {
         (!('availableSlots' in data) || (data.availableSlots is list && data.availableSlots.size() <= 20 && (data.availableSlots.size() == 0 || data.availableSlots[0] is string))) &&
         (!('rating' in data) || isValidRating(data.rating)) &&
         (!('reviewCount' in data) || isNonNegativeInt(data.reviewCount, 1000000)) &&
+        (!('isSponsored' in data) || data.isSponsored is bool) &&
         data.status in ['active', 'draft', 'paused', 'removed'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -264,7 +270,7 @@ service cloud.firestore {
 
     function isValidOrder(data, orderId) {
       return data.keys().hasAll(['id', 'buyerUid', 'vendorUid', 'storeId', 'storeName', 'fulfillment', 'customerName', 'customerPhone', 'subtotalKobo', 'deliveryFeeKobo', 'totalKobo', 'paymentMethod', 'paymentStatus', 'status', 'itemsCount', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'buyerUid', 'vendorUid', 'storeId', 'storeName', 'fulfillment', 'deliveryAddress', 'customerName', 'customerPhone', 'subtotalKobo', 'deliveryFeeKobo', 'totalKobo', 'paymentMethod', 'paymentStatus', 'status', 'itemsCount', 'itemsSummary', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'buyerUid', 'vendorUid', 'storeId', 'storeName', 'fulfillment', 'deliveryAddress', 'customerName', 'customerPhone', 'subtotalKobo', 'deliveryFeeKobo', 'totalKobo', 'paymentMethod', 'paymentStatus', 'status', 'itemsCount', 'itemsSummary', 'pickupCode', 'deliveryInformation', 'createdAt', 'updatedAt']) &&
         data.id == orderId &&
         isValidId(data.buyerUid) &&
         isValidId(data.vendorUid) &&
@@ -277,12 +283,14 @@ service cloud.firestore {
         isNonNegativeInt(data.subtotalKobo, 5000000000) &&
         isNonNegativeInt(data.deliveryFeeKobo, 500000000) &&
         data.totalKobo == data.subtotalKobo + data.deliveryFeeKobo &&
-        data.paymentMethod in ['flutterwave_pending', 'pay_on_pickup'] &&
+        data.paymentMethod in ['flutterwave_pending', 'pay_on_pickup', 'pay_online'] &&
         data.paymentStatus in ['unpaid', 'pending_verification', 'verified'] &&
-        data.status in ['pending', 'accepted', 'preparing', 'ready', 'dispatched', 'completed', 'cancelled', 'rejected'] &&
+        data.status in ['pending', 'accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'completed', 'cancelled', 'rejected'] &&
         isNonNegativeInt(data.itemsCount, 500) &&
         data.itemsCount >= 1 &&
         isOptionalStr(data, 'itemsSummary', 400) &&
+        isOptionalStr(data, 'pickupCode', 32) &&
+        isOptionalStr(data, 'deliveryInformation', 400) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -424,6 +432,14 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidUserPresence(data, userId) {
+      return data.keys().hasAll(['uid', 'isOnline', 'lastActiveAt']) &&
+        data.keys().hasOnly(['uid', 'isOnline', 'lastActiveAt']) &&
+        data.uid == userId &&
+        data.isOnline is bool &&
+        data.lastActiveAt is timestamp;
+    }
+
     function isValidPromotion(data, promoId) {
       return data.keys().hasAll(['id', 'storeId', 'vendorUid', 'storeName', 'listingTitle', 'budgetKobo', 'durationDays', 'status', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'storeId', 'vendorUid', 'storeName', 'listingTitle', 'budgetKobo', 'durationDays', 'status', 'rejectionReason', 'createdAt', 'updatedAt']) &&
@@ -443,7 +459,7 @@ service cloud.firestore {
 
     function isValidVerificationRequest(data, requestId) {
       return data.keys().hasAll(['id', 'storeId', 'vendorUid', 'storeName', 'amountKobo', 'paymentMethod', 'paymentReference', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'storeId', 'vendorUid', 'storeName', 'amountKobo', 'paymentMethod', 'paymentReference', 'payerName', 'proofImageUrl', 'status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'storeId', 'vendorUid', 'storeName', 'amountKobo', 'paymentMethod', 'paymentReference', 'payerName', 'fullName', 'idType', 'idNumber', 'idDocumentUrl', 'selfieUrl', 'businessProofUrl', 'cacNumber', 'proofImageUrl', 'status', 'rejectionReason', 'adminNote', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt']) &&
         data.id == requestId &&
         isValidId(data.storeId) &&
         isValidId(data.vendorUid) &&
@@ -452,13 +468,51 @@ service cloud.firestore {
         data.paymentMethod in ['bank_transfer', 'flutterwave_pending'] &&
         isNonEmptyStr(data.paymentReference, 4, 120) &&
         isOptionalStr(data, 'payerName', 100) &&
+        isOptionalStr(data, 'fullName', 100) &&
+        (!('idType' in data) || data.idType in ['student_id', 'national_id', 'voters_card', 'drivers_license', 'passport']) &&
+        isOptionalStr(data, 'idNumber', 64) &&
+        isOptionalListingImage(data, 'idDocumentUrl') &&
+        isOptionalListingImage(data, 'selfieUrl') &&
+        isOptionalListingImage(data, 'businessProofUrl') &&
+        isOptionalStr(data, 'cacNumber', 40) &&
         isOptionalListingImage(data, 'proofImageUrl') &&
         data.status in ['pending', 'approved', 'rejected'] &&
         isOptionalStr(data, 'rejectionReason', 300) &&
+        isOptionalStr(data, 'adminNote', 500) &&
         isOptionalStr(data, 'reviewedBy', 128) &&
         (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidListingPackage(data, pkgId) {
+      return data.keys().hasAll(['id', 'name', 'priceKobo', 'listingLimit', 'durationDays', 'isAvailable', 'sortOrder']) &&
+        data.keys().hasOnly(['id', 'name', 'description', 'priceKobo', 'listingLimit', 'durationDays', 'isAvailable', 'sortOrder', 'updatedAt']) &&
+        data.id == pkgId &&
+        isNonEmptyStr(data.name, 2, 100) &&
+        isOptionalStr(data, 'description', 300) &&
+        isNonNegativeInt(data.priceKobo, 50000000) &&
+        isNonNegativeInt(data.listingLimit, 10000) &&
+        isNonNegativeInt(data.durationDays, 365) &&
+        data.isAvailable is bool &&
+        isNonNegativeInt(data.sortOrder, 100) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidWaitlistEntry(data, entryId) {
+      return data.keys().hasAll(['id', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'email', 'phone', 'notifyPreferences', 'source', 'createdAt']) &&
+        data.id == entryId &&
+        isOptionalStr(data, 'userId', 128) &&
+        isOptionalStr(data, 'email', 160) &&
+        isOptionalStr(data, 'phone', 32) &&
+        (!('notifyPreferences' in data) || data.notifyPreferences in ['both', 'in_app', 'email']) &&
+        isOptionalStr(data, 'source', 64) &&
+        (
+          (data.email is string && data.email.size() >= 3) ||
+          (('phone' in data) && data.phone is string && data.phone.size() >= 7)
+        ) &&
+        data.createdAt is timestamp;
     }
 
     function isValidCartSnapshot(data, userId) {
@@ -620,9 +674,9 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tagline', 'description', 'category', 'location', 'address', 'businessHours', 'contactPhone', 'contactEmail', 'socialHandle', 'logoUrl', 'bannerUrl', 'verified', 'verifiedPaidAt', 'status', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tagline', 'description', 'category', 'location', 'address', 'businessHours', 'contactPhone', 'contactEmail', 'socialHandle', 'whatsappPhone', 'enableWhatsAppContact', 'listingAllowance', 'activePackageId', 'logoUrl', 'bannerUrl', 'verified', 'verifiedPaidAt', 'status', 'updatedAt'])) ||
           (isVerified() && existing().ownerUid == request.auth.uid && existing().status == 'active' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tagline', 'description', 'category', 'location', 'address', 'businessHours', 'contactPhone', 'contactEmail', 'socialHandle', 'logoUrl', 'bannerUrl', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tagline', 'description', 'category', 'location', 'address', 'businessHours', 'contactPhone', 'contactEmail', 'socialHandle', 'whatsappPhone', 'enableWhatsAppContact', 'logoUrl', 'bannerUrl', 'updatedAt']))
         );
       allow delete: if isAdmin();
     }
@@ -652,7 +706,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'isSponsored', 'updatedAt'])) ||
           (isVerified() && existing().ownerUid == request.auth.uid &&
             (incoming().status != 'active' || isApprovedVendorForStore(existing().storeId)) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'status', 'updatedAt']))
@@ -678,7 +732,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'startingPriceKobo', 'durationMinutes', 'location', 'imageUrl', 'availableSlots', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'startingPriceKobo', 'durationMinutes', 'location', 'imageUrl', 'availableSlots', 'isSponsored', 'updatedAt'])) ||
           (isVerified() && existing().ownerUid == request.auth.uid &&
             (incoming().status != 'active' || isApprovedVendorForStore(existing().storeId)) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'startingPriceKobo', 'durationMinutes', 'location', 'imageUrl', 'availableSlots', 'status', 'updatedAt']))
@@ -707,17 +761,23 @@ service cloud.firestore {
         incoming().totalKobo == existing().totalKobo &&
         incoming().subtotalKobo == existing().subtotalKobo &&
         incoming().deliveryFeeKobo == existing().deliveryFeeKobo &&
-        incoming().paymentStatus == existing().paymentStatus &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
+          // Verification of online payment
+          (
+            incoming().paymentStatus == 'verified' &&
+            existing().paymentStatus != 'verified' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'status', 'updatedAt'])
+          ) ||
+          // Normal lifecycle updates
           (!(existing().status in ['completed', 'cancelled', 'rejected']) && (
             (existing().buyerUid == request.auth.uid && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
             (existing().vendorUid == request.auth.uid &&
               (existing().status != 'pending' || incoming().status == 'rejected' || storeMatchesVendor(existing().storeId, request.auth.uid)) &&
-              incoming().status in ['accepted', 'preparing', 'ready', 'dispatched', 'completed', 'rejected'] &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+              incoming().status in ['accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'completed', 'rejected'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryInformation', 'updatedAt']))
           ))
         );
       allow delete: if false;
@@ -762,13 +822,34 @@ service cloud.firestore {
     match /payments/{paymentId} {
       allow get: if isSignedIn() && isValidId(paymentId) && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
-      allow write: if false;
+      allow create: if isVerified() && isValidId(paymentId) && (incoming().buyerUid == request.auth.uid || isAdmin());
+      allow update, delete: if false;
     }
 
     match /transactions/{transactionId} {
       allow get: if isSignedIn() && isValidId(transactionId) && (existing().vendorUid == request.auth.uid || existing().buyerUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().vendorUid == request.auth.uid || isAdmin());
-      allow write: if false;
+      allow create: if isVerified() && isValidId(transactionId) && (incoming().buyerUid == request.auth.uid || incoming().vendorUid == request.auth.uid || isAdmin());
+      allow update, delete: if false;
+    }
+
+    match /disputes/{disputeId} {
+      allow get: if isSignedIn() && isValidId(disputeId) && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(disputeId) && (incoming().buyerUid == request.auth.uid || isAdmin());
+      allow update: if isSignedIn() && isValidId(disputeId) && (
+        isAdmin() ||
+        (existing().vendorUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['sellerResponse', 'updatedAt']))
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /refunds/{refundId} {
+      allow get: if isSignedIn() && isValidId(refundId) && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(refundId) && (incoming().buyerUid == request.auth.uid || isAdmin());
+      allow update: if isAdmin();
+      allow delete: if false;
     }
 
     match /payouts/{payoutId} {
@@ -792,15 +873,20 @@ service cloud.firestore {
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isValidId(notificationId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(notificationId) &&
         isValidNotification(incoming(), notificationId) &&
         incoming().read == false &&
         incoming().createdAt == request.time &&
         (
-          isAdmin() ||
           incoming().userId == request.auth.uid ||
-          incoming().category in ['orders', 'bookings', 'messages', 'updates']
+          (
+            isVerified() &&
+            (
+              isAdmin() ||
+              incoming().category in ['orders', 'bookings', 'messages', 'updates']
+            )
+          )
         );
       allow update: if isSignedIn() &&
         isValidId(notificationId) &&
@@ -912,6 +998,17 @@ service cloud.firestore {
       }
     }
 
+    match /userPresence/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if isAdmin();
+      allow create, update: if isSignedIn() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserPresence(incoming(), userId) &&
+        incoming().lastActiveAt == request.time;
+      allow delete: if false;
+    }
+
     match /promotions/{promotionId} {
       allow get: if isSignedIn() && isValidId(promotionId) && (existing().vendorUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().vendorUid == request.auth.uid || isAdmin());
@@ -945,6 +1042,7 @@ service cloud.firestore {
         !('reviewedAt' in incoming()) &&
         !('reviewedBy' in incoming()) &&
         !('rejectionReason' in incoming()) &&
+        !('adminNote' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         isApprovedVendorForStore(incoming().storeId);
@@ -959,8 +1057,24 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().status in ['approved', 'rejected'] &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'adminNote', 'reviewedBy', 'reviewedAt', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    match /listingPackages/{pkgId} {
+      allow get: if isValidId(pkgId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(pkgId) && isValidListingPackage(incoming(), pkgId);
+      allow delete: if isAdmin() && isValidId(pkgId);
+    }
+
+    match /checkoutWaitlist/{entryId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(entryId) &&
+        isValidWaitlistEntry(incoming(), entryId) &&
+        incoming().createdAt == request.time &&
+        (!('userId' in incoming()) || (isSignedIn() && incoming().userId == request.auth.uid));
+      allow update, delete: if false;
     }
 
     match /carts/{userId} {

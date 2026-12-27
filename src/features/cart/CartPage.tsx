@@ -172,13 +172,18 @@ export const CartPage: React.FC = () => {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => navigate(`/checkout?fulfillment=${fulfillment}`)}
-            className="w-full min-h-[48px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors"
-          >
-            Proceed to checkout
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => navigate(`/checkout?fulfillment=${fulfillment}`)}
+              className="w-full min-h-[48px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors"
+            >
+              Checkout Coming Soon · Contact Seller
+            </button>
+            <p className="text-[11px] text-slate-500 leading-relaxed text-center">
+              Online checkout is coming soon. YardPlug does not currently process or guarantee direct buyer–seller payments.
+            </p>
+          </div>
         </aside>
       </div>
     </div>
