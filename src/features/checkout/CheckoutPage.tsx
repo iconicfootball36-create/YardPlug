@@ -11,10 +11,12 @@ import {
 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { formatNaira } from '../../utils/format';
+import { buildWhatsAppUrl, getCartInquiryMessage } from '../../utils/whatsapp';
 
 export const CheckoutPage: React.FC = () => {
   const {
     cart,
+    stores,
     cartStoreName,
     cartSubtotalKobo,
     profile,
@@ -31,6 +33,19 @@ export const CheckoutPage: React.FC = () => {
   const [notifyPreferences, setNotifyPreferences] = useState<'both' | 'in_app' | 'email'>('both');
   const [subscribed, setSubscribed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const cartStore = cart[0] ? stores.find((s) => s.id === cart[0].storeId) : undefined;
+  const sellerWhatsappUrl =
+    cartStore?.enableWhatsAppContact && cartStore?.whatsappPhone
+      ? buildWhatsAppUrl(
+          cartStore.whatsappPhone,
+          getCartInquiryMessage(
+            cartStoreName || cart[0].storeName,
+            cart.map((item) => ({ title: item.title, quantity: item.quantity })),
+            formatNaira(cartSubtotalKobo)
+          )
+        )
+      : '';
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -153,14 +168,27 @@ export const CheckoutPage: React.FC = () => {
                 While integrated checkout is being finalised, you can message this seller on YardPlug to confirm availability, negotiate, and arrange campus handover.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleChatWithSeller}
-              className="min-h-[44px] px-5 rounded-xl bg-[#2457D6] hover:bg-[#1B46B3] text-white font-bold inline-flex items-center gap-2 shrink-0 shadow-xs"
-            >
-              <MessageSquare className="w-4 h-4" />
-              Chat to Buy Items
-            </button>
+            <div className="flex flex-wrap gap-2.5 shrink-0">
+              {sellerWhatsappUrl && (
+                <a
+                  href={sellerWhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-2 shrink-0 shadow-xs"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  Order on WhatsApp
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={handleChatWithSeller}
+                className="min-h-[44px] px-5 rounded-xl bg-[#2457D6] hover:bg-[#1B46B3] text-white font-bold inline-flex items-center gap-2 shrink-0 shadow-xs"
+              >
+                <MessageSquare className="w-4 h-4" />
+                Chat to Buy Items
+              </button>
+            </div>
           </div>
         </section>
       )}

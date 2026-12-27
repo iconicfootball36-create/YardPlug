@@ -321,6 +321,7 @@ interface MarketplaceContextValue {
   placeOrder: (payload: Omit<Order, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>) => Promise<Order>;
   verifyPaymentSimulation: (orderId: string, reference: string, expectedAmountKobo: number) => Promise<boolean>;
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
+  deleteOrder: (orderId: string) => Promise<boolean>;
   createBooking: (payload: Omit<Booking, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>) => Promise<Booking>;
   updateBookingStatus: (bookingId: string, status: BookingStatus) => Promise<void>;
 
@@ -2343,6 +2344,41 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [firebaseUser, isDemoMode, orders, profile?.uid, pushToast]
   );
 
+  const deleteOrder = useCallback(
+    async (orderId: string): Promise<boolean> => {
+      const targetIndex = orders.findIndex((o) => o.id === orderId);
+      const target = targetIndex >= 0 ? orders[targetIndex] : null;
+      if (!target) return false;
+
+      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await deleteDoc(doc(db, 'orders', orderId));
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if (code !== 'not-found') {
+            console.warn('Could not delete order:', err);
+            setOrders((prev) => {
+              if (prev.some((o) => o.id === orderId)) return prev;
+              const next = [...prev];
+              next.splice(Math.min(targetIndex, next.length), 0, target);
+              return next;
+            });
+            pushToast(
+              'Could not delete order',
+              err instanceof Error ? err.message : 'Please check your connection and try again.',
+              'error'
+            );
+            return false;
+          }
+        }
+      }
+      pushToast('Order deleted', `Order #${orderId.slice(-6).toUpperCase()} has been removed.`, 'info');
+      return true;
+    },
+    [firebaseUser, isDemoMode, orders, pushToast]
+  );
+
   const createBooking = useCallback(
     async (
       payload: Omit<Booking, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>
@@ -3199,8 +3235,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         firestorePatch.socialHandle = cleanSocial;
       }
       if (patch.enableWhatsAppContact !== undefined) {
-        cleanPatch.enableWhatsAppContact = Boolean(patch.enableWhatsAppContact);
-        firestorePatch.enableWhatsAppContact = Boolean(patch.enableWhatsAppContact);
+        const wantsEnabled = Boolean(patch.enableWhatsAppContact);
+        const candidateWa = (
+          patch.whatsappPhone !== undefined ? patch.whatsappPhone : myStore.whatsappPhone || ''
+        ).trim();
+        if (wantsEnabled && !isValidWhatsAppNumber(candidateWa)) {
+          pushToast(
+            'WhatsApp number required',
+            'Add a valid WhatsApp number before enabling direct WhatsApp contact.',
+            'error'
+          );
+          return false;
+        }
+        cleanPatch.enableWhatsAppContact = wantsEnabled;
+        firestorePatch.enableWhatsAppContact = wantsEnabled;
       }
       if (patch.whatsappPhone !== undefined) {
         const rawWa = patch.whatsappPhone.trim();
@@ -5346,6 +5394,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     placeOrder,
     verifyPaymentSimulation,
     updateOrderStatus,
+    deleteOrder,
     createBooking,
     updateBookingStatus,
     vendorApplications,

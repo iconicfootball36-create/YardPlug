@@ -780,7 +780,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryInformation', 'updatedAt']))
           ))
         );
-      allow delete: if false;
+      allow delete: if isSignedIn() && isValidId(orderId) && (existing().vendorUid == request.auth.uid || isAdmin());
     }
 
     match /bookings/{bookingId} {

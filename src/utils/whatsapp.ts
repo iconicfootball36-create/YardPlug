@@ -13,6 +13,10 @@ export function cleanWhatsAppNumber(phone: string): string {
   if (digits.startsWith('0') && digits.length === 11) {
     digits = '234' + digits.slice(1);
   }
+  // Handle accidental +234 0803... format -> remove extra 0 after 234
+  if (digits.startsWith('2340') && digits.length === 14) {
+    digits = '234' + digits.slice(4);
+  }
 
   return digits;
 }
@@ -31,8 +35,28 @@ export function buildWhatsAppUrl(phone: string, text?: string): string {
   return `${baseUrl}?text=${encodeURIComponent(text.trim())}`;
 }
 
-export function getProductInquiryMessage(productTitle: string, storeName: string): string {
-  return `Hello, I found your product "${productTitle}" from ${storeName} on YardPlug and would like to make an inquiry.`;
+export function getProductInquiryMessage(
+  productTitle: string,
+  storeName: string,
+  quantity?: number,
+  priceFormatted?: string
+): string {
+  const qtyText = quantity && quantity > 1 ? `${quantity}× ` : '';
+  const priceText = priceFormatted ? ` (${priceFormatted})` : '';
+  return `Hello ${storeName}, I would like to buy ${qtyText}"${productTitle}"${priceText} from your store on YardPlug. Is it available?`;
+}
+
+export function getCartInquiryMessage(
+  storeName: string,
+  items: Array<{ title: string; quantity: number }>,
+  totalFormatted: string,
+  fulfillment?: string
+): string {
+  const lines = items
+    .map((item) => `- ${item.quantity}× ${item.title}`)
+    .join('\n');
+  const methodLine = fulfillment ? `\nFulfillment: ${fulfillment === 'pickup' ? 'Store pickup' : 'Local delivery'}` : '';
+  return `Hello ${storeName}, I would like to buy these items from your store on YardPlug:\n${lines}${methodLine}\nTotal: ${totalFormatted}\nPlease confirm availability and how to proceed.`;
 }
 
 export function getServiceInquiryMessage(serviceTitle: string, providerName: string): string {

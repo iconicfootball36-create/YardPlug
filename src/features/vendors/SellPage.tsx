@@ -70,6 +70,7 @@ import {
   nairaToKobo,
 } from '../../utils/format';
 import { compressListingImage } from '../../utils/imageUpload';
+import { isValidWhatsAppNumber } from '../../utils/whatsapp';
 
 type VendorTab = 'overview' | 'products' | 'services' | 'orders' | 'bookings' | 'promote' | 'bluetick' | 'settings';
 
@@ -100,6 +101,7 @@ export const SellPage: React.FC = () => {
     updateVendorService,
     removeVendorService,
     updateOrderStatus,
+    deleteOrder,
     updateBookingStatus,
     updateStoreSettings,
     unreadCount,
@@ -125,6 +127,8 @@ export const SellPage: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [pickupCodeInput, setPickupCodeInput] = useState<Record<string, string>>({});
   const [orderFilterTab, setOrderFilterTab] = useState<'all' | 'pending' | 'paid' | 'completed'>('all');
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
 
   // Stable draft application ID so evidence uploads map cleanly to the same Storage folder
   const stableAppIdRef = useRef<string>(myApplication?.id || createSafeId('app'));
@@ -1800,6 +1804,31 @@ export const SellPage: React.FC = () => {
             </div>
           )}
 
+          {(!myStore.enableWhatsAppContact || !myStore.whatsappPhone) && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="font-bold text-sm text-[#172C35]">
+                    Let buyers order on your WhatsApp
+                  </p>
+                  <p className="text-xs text-emerald-900 mt-0.5">
+                    Add your own WhatsApp number in Store Settings so buyers can message you directly from your products, services, and cart.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('settings')}
+                className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors shrink-0 self-start sm:self-auto"
+              >
+                Add WhatsApp number
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="bg-white border border-slate-200 rounded-2xl p-5">
               <p className="text-xs font-medium text-slate-500">Order volume</p>
@@ -2610,6 +2639,41 @@ export const SellPage: React.FC = () => {
                               Mark Delivered
                             </button>
                           )}
+                          {confirmDeleteOrderId === order.id ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deletingOrderId === order.id}
+                                onClick={async () => {
+                                  setDeletingOrderId(order.id);
+                                  await deleteOrder(order.id);
+                                  setDeletingOrderId(null);
+                                  setConfirmDeleteOrderId(null);
+                                }}
+                                className="min-h-[36px] px-3 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 disabled:opacity-60"
+                              >
+                                {deletingOrderId === order.id ? 'Deleting…' : 'Confirm delete'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingOrderId === order.id}
+                                onClick={() => setConfirmDeleteOrderId(null)}
+                                className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOrderId(order.id)}
+                              aria-label={`Delete order #${order.id.slice(-6).toUpperCase()}`}
+                              className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 inline-flex items-center gap-1.5 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -3215,6 +3279,12 @@ export const SellPage: React.FC = () => {
                 setStoreSettingsError('Cover banner must be an uploaded JPG/PNG/WebP photo or a valid http(s) URL.');
                 return;
               }
+              if (storeEnableWhatsApp && !isValidWhatsAppNumber(storeWhatsappPhone.trim())) {
+                setStoreSettingsError(
+                  'Enter a valid WhatsApp number (e.g., 0803 123 4567 or +2348031234567) before enabling WhatsApp contact.'
+                );
+                return;
+              }
               setSavingStoreSettings(true);
               try {
                 const ok = await updateStoreSettings({
@@ -3535,19 +3605,34 @@ export const SellPage: React.FC = () => {
                 </label>
               </div>
               {storeEnableWhatsApp && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="st-wa">
-                    WhatsApp number (Nigerian or international format)
-                  </label>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-slate-700" htmlFor="st-wa">
+                      Your WhatsApp number (buyers use this to contact you)
+                    </label>
+                    {storePhone.trim() && storePhone.trim() !== storeWhatsappPhone.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setStoreWhatsappPhone(storePhone.trim())}
+                        className="text-[11px] font-semibold text-emerald-700 hover:underline shrink-0"
+                      >
+                        Use store phone
+                      </button>
+                    )}
+                  </div>
                   <input
                     id="st-wa"
                     type="tel"
                     maxLength={32}
+                    required
                     value={storeWhatsappPhone}
                     onChange={(e) => setStoreWhatsappPhone(e.target.value)}
                     placeholder="e.g., 0803 123 4567 or +2348031234567"
                     className="w-full min-h-[42px] px-3.5 rounded-xl border border-emerald-200 bg-white text-sm"
                   />
+                  <p className="text-[11px] text-slate-600">
+                    When enabled, a <strong>Buy on WhatsApp</strong> button appears on your products, services, cart, and store page using this number.
+                  </p>
                 </div>
               )}
             </div>
@@ -3645,6 +3730,14 @@ export const SellPage: React.FC = () => {
                   </p>
                 )}
               </div>
+              {storeEnableWhatsApp && isValidWhatsAppNumber(storeWhatsappPhone.trim()) && (
+                <div className="pt-2">
+                  <div className="w-full min-h-[40px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    Buy on WhatsApp ({storeWhatsappPhone.trim()})
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

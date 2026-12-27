@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Minus, Plus, ShoppingBag, Trash2 } from 'lucide-react';
+import { MessageSquare, Minus, Plus, ShoppingBag, Trash2 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { EmptyState } from '../../components/EmptyState';
 import { ListingVisual } from '../../components/ListingVisual';
 import { FulfillmentType } from '../../types/marketplace';
 import { DELIVERY_FEE_KOBO, formatNaira } from '../../utils/format';
+import { buildWhatsAppUrl, getCartInquiryMessage } from '../../utils/whatsapp';
 
 export const CartPage: React.FC = () => {
   const {
     cart,
+    stores,
     cartStoreName,
     cartSubtotalKobo,
     updateCartQty,
@@ -36,6 +38,19 @@ export const CartPage: React.FC = () => {
 
   const deliveryFee = fulfillment === 'delivery' ? DELIVERY_FEE_KOBO : 0;
   const total = cartSubtotalKobo + deliveryFee;
+  const cartStore = cart[0] ? stores.find((s) => s.id === cart[0].storeId) : undefined;
+  const sellerWhatsappUrl =
+    cartStore?.enableWhatsAppContact && cartStore?.whatsappPhone
+      ? buildWhatsAppUrl(
+          cartStore.whatsappPhone,
+          getCartInquiryMessage(
+            cartStoreName || cart[0].storeName,
+            cart.map((item) => ({ title: item.title, quantity: item.quantity })),
+            formatNaira(total),
+            fulfillment
+          )
+        )
+      : '';
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6">
@@ -173,6 +188,17 @@ export const CartPage: React.FC = () => {
           </div>
 
           <div className="space-y-2.5">
+            {sellerWhatsappUrl && (
+              <a
+                href={sellerWhatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors shadow-xs"
+              >
+                <MessageSquare className="w-4 h-4" />
+                Order on WhatsApp
+              </a>
+            )}
             <button
               type="button"
               onClick={() => navigate(`/checkout?fulfillment=${fulfillment}`)}

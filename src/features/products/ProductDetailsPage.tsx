@@ -83,7 +83,12 @@ export const ProductDetailsPage: React.FC = () => {
     productStore?.enableWhatsAppContact && productStore?.whatsappPhone
       ? buildWhatsAppUrl(
           productStore.whatsappPhone,
-          getProductInquiryMessage(product.title, product.vendorName)
+          getProductInquiryMessage(
+            product.title,
+            product.vendorName,
+            qty,
+            formatNaira(product.priceKobo * qty)
+          )
         )
       : '';
 
@@ -290,17 +295,6 @@ export const ProductDetailsPage: React.FC = () => {
                   Message seller
                 </button>
               </div>
-              {whatsappUrl && (
-                <a
-                  href={whatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  Chat on WhatsApp
-                </a>
-              )}
             </div>
 
             <p className="text-sm text-slate-600 leading-relaxed">{product.description}</p>
@@ -330,6 +324,17 @@ export const ProductDetailsPage: React.FC = () => {
             </div>
 
             <div className="space-y-2.5 pt-1">
+              {whatsappUrl && (
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors shadow-xs"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  Buy on WhatsApp
+                </a>
+              )}
               <button
                 type="button"
                 onClick={handleBuyNow}
