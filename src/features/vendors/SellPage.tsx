@@ -237,7 +237,7 @@ export const SellPage: React.FC = () => {
   const [submittingPromo, setSubmittingPromo] = useState(false);
 
   // Paid YardPlug Verified / Blue Tick (₦1,000 review fee) state
-  const [blueTickMethod, setBlueTickMethod] = useState<VerificationPaymentMethod>('bank_transfer');
+  const [blueTickMethod, setBlueTickMethod] = useState<VerificationPaymentMethod>('flutterwave_pending');
   const [blueTickRef, setBlueTickRef] = useState('');
   const [blueTickPayer, setBlueTickPayer] = useState(profile?.displayName || '');
   const [btFullName, setBtFullName] = useState(myApplication?.fullName || profile?.displayName || '');
@@ -3195,17 +3195,6 @@ export const SellPage: React.FC = () => {
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setBlueTickMethod('bank_transfer')}
-                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                      blueTickMethod === 'bank_transfer'
-                        ? 'bg-[#172C35] text-white border-[#172C35]'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    Bank Transfer
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setBlueTickMethod('flutterwave_pending')}
                     className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
                       blueTickMethod === 'flutterwave_pending'
@@ -3215,14 +3204,25 @@ export const SellPage: React.FC = () => {
                   >
                     Flutterwave / Card
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setBlueTickMethod('bank_transfer')}
+                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                      blueTickMethod === 'bank_transfer'
+                        ? 'bg-[#172C35] text-white border-[#172C35]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Bank Transfer (Manual)
+                  </button>
                 </div>
               </div>
 
               {blueTickMethod === 'bank_transfer' ? (
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 space-y-1">
-                  <p className="font-bold text-[#172C35]">Transfer {formatNaira(BLUE_TICK_FEE_KOBO)} for Blue Tick verification</p>
+                  <p className="font-bold text-[#172C35]">Manual Bank Transfer — {formatNaira(BLUE_TICK_FEE_KOBO)}</p>
                   <p>
-                    Send {formatNaira(BLUE_TICK_FEE_KOBO)} to the YardPlug merchant account using your store name ({myStore.name}) as narration, then enter your transfer reference and optional receipt screenshot below.
+                    Use <strong>Flutterwave / Card</strong> for instant automated verification. Only use this manual option if YardPlug shared bank details directly with you — enter your transfer session ID and upload your receipt screenshot below.
                   </p>
                 </div>
               ) : (
@@ -3481,39 +3481,41 @@ export const SellPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <label className="block text-xs font-medium text-slate-600">
-                  Payment receipt screenshot (optional)
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 cursor-pointer">
-                    <ImageIcon className="w-3.5 h-3.5 text-[#2457D6]" />
-                    {blueTickProofUrl ? 'Replace receipt' : 'Upload receipt'}
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="sr-only"
-                      onChange={handleBlueTickProofUpload}
-                    />
+              {blueTickMethod === 'bank_transfer' && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-slate-600">
+                    Payment receipt screenshot (optional)
                   </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 cursor-pointer">
+                      <ImageIcon className="w-3.5 h-3.5 text-[#2457D6]" />
+                      {blueTickProofUrl ? 'Replace receipt' : 'Upload receipt'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        onChange={handleBlueTickProofUpload}
+                      />
+                    </label>
+                    {blueTickProofUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setBlueTickProofUrl('')}
+                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                      >
+                        Remove receipt
+                      </button>
+                    )}
+                  </div>
                   {blueTickProofUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setBlueTickProofUrl('')}
-                      className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                    >
-                      Remove receipt
-                    </button>
+                    <img
+                      src={blueTickProofUrl}
+                      alt="Receipt preview"
+                      className="h-28 w-auto rounded-xl border border-slate-200 object-cover"
+                    />
                   )}
                 </div>
-                {blueTickProofUrl && (
-                  <img
-                    src={blueTickProofUrl}
-                    alt="Receipt preview"
-                    className="h-28 w-auto rounded-xl border border-slate-200 object-cover"
-                  />
-                )}
-              </div>
+              )}
 
               <button
                 type="submit"
