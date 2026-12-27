@@ -5,7 +5,8 @@
  * - No secret payment keys are ever stored in frontend code.
  * - Frontend never trusts client-supplied amounts or marks payments verified.
  * - Real Flutterwave payments are initiated and verified via `/api/payments/flutterwave/*`
- *   on the Express server using `FLUTTERWAVE_SECRET_KEY`.
+ *   (Express `server.ts` locally / AI Studio, and Vercel Serverless Functions in `/api/` on Vercel)
+ *   using server-only `FLUTTERWAVE_SECRET_KEY`.
  */
 
 export interface FlutterwaveStatusResult {
@@ -50,6 +51,27 @@ export interface FlutterwaveVerifyResult {
   error?: string;
 }
 
+/**
+ * Safely converts any error/message field returned by a server or proxy
+ * (including Vercel's `{ error: { code, message } }` JSON shape) into a plain string
+ * so React never crashes trying to render an object as a child.
+ */
+function toErrorText(value: unknown, fallback: string): string {
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (typeof obj.message === 'string' && obj.message.trim()) {
+      return obj.message.trim();
+    }
+    if (typeof obj.error === 'string' && obj.error.trim()) {
+      return obj.error.trim();
+    }
+  }
+  return fallback;
+}
+
 export async function getFlutterwaveStatus(): Promise<FlutterwaveStatusResult> {
   try {
     const res = await fetch('/api/payments/flutterwave/status', {
@@ -59,7 +81,14 @@ export async function getFlutterwaveStatus(): Promise<FlutterwaveStatusResult> {
     if (!res.ok) {
       return { provider: 'flutterwave', configured: false, feeNgn: 1000, feeKobo: 100000, currency: 'NGN' };
     }
-    return (await res.json()) as FlutterwaveStatusResult;
+    const data = (await res.json().catch(() => null)) as Partial<FlutterwaveStatusResult> | null;
+    return {
+      provider: 'flutterwave',
+      configured: Boolean(data?.configured),
+      feeNgn: typeof data?.feeNgn === 'number' ? data.feeNgn : 1000,
+      feeKobo: typeof data?.feeKobo === 'number' ? data.feeKobo : 100000,
+      currency: 'NGN',
+    };
   } catch {
     return { provider: 'flutterwave', configured: false, feeNgn: 1000, feeKobo: 100000, currency: 'NGN' };
   }
@@ -68,38 +97,52 @@ export async function getFlutterwaveStatus(): Promise<FlutterwaveStatusResult> {
 export async function initiateBlueTickFlutterwavePayment(
   req: BlueTickFlutterwaveInitRequest
 ): Promise<BlueTickFlutterwaveInitResult> {
-  const res = await fetch('/api/payments/flutterwave/initiate', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify(req),
-  });
+  try {
+    const res = await fetch('/api/payments/flutterwave/initiate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(req),
+    });
 
-  const data = (await res.json().catch(() => null)) as
-    | (Partial<BlueTickFlutterwaveInitResult> & { error?: string })
-    | null;
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
 
-  if (!res.ok || data?.error) {
+    if (!res.ok || data?.error) {
+      const friendlyFallback =
+        res.status === 404
+          ? 'Payment endpoint is not deployed on this host yet. Redeploy after adding the Vercel API routes and environment variables.'
+          : 'Could not start Flutterwave checkout right now.';
+      const errMsg = toErrorText(data?.error ?? data?.message, friendlyFallback);
+      return {
+        configured: Boolean(data?.configured),
+        provider: 'flutterwave',
+        reference: typeof data?.reference === 'string' ? data.reference : '',
+        message: errMsg,
+        error: errMsg,
+      };
+    }
+
     return {
       configured: Boolean(data?.configured),
       provider: 'flutterwave',
-      reference: data?.reference || '',
-      message: data?.error || data?.message || 'Could not start Flutterwave checkout right now.',
-      error: data?.error || data?.message || 'Could not start Flutterwave checkout right now.',
+      reference: typeof data?.reference === 'string' ? data.reference : '',
+      paymentUrl: typeof data?.paymentUrl === 'string' ? data.paymentUrl : undefined,
+      feeNgn: typeof data?.feeNgn === 'number' ? data.feeNgn : undefined,
+      currency: data?.currency === 'NGN' ? 'NGN' : undefined,
+      message: toErrorText(data?.message, 'Flutterwave checkout ready.'),
+    };
+  } catch {
+    const errMsg = 'Could not reach the payment server. Please check your connection and try again.';
+    return {
+      configured: false,
+      provider: 'flutterwave',
+      reference: '',
+      message: errMsg,
+      error: errMsg,
     };
   }
-
-  return {
-    configured: Boolean(data?.configured),
-    provider: 'flutterwave',
-    reference: data?.reference || '',
-    paymentUrl: data?.paymentUrl,
-    feeNgn: data?.feeNgn,
-    currency: data?.currency,
-    message: data?.message || 'Flutterwave checkout ready.',
-  };
 }
 
 export async function verifyFlutterwavePayment(params: {
@@ -118,35 +161,54 @@ export async function verifyFlutterwavePayment(params: {
     qs.set('store_id', params.storeId.trim());
   }
 
-  const res = await fetch(`/api/payments/flutterwave/verify?${qs.toString()}`, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-  });
+  try {
+    const res = await fetch(`/api/payments/flutterwave/verify?${qs.toString()}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
 
-  const data = (await res.json().catch(() => null)) as
-    | (Partial<FlutterwaveVerifyResult> & { error?: string })
-    | null;
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
 
-  if (!res.ok) {
+    if (!res.ok) {
+      const errMsg = toErrorText(
+        data?.error ?? data?.message,
+        res.status === 404
+          ? 'Payment verification endpoint is not deployed on this host yet.'
+          : 'Could not verify payment with Flutterwave right now.'
+      );
+      return {
+        configured: Boolean(data?.configured ?? res.status !== 404),
+        verified: false,
+        status: 'error',
+        message: errMsg,
+        error: errMsg,
+      };
+    }
+
+    const verified = Boolean(data?.verified);
     return {
-      configured: Boolean(data?.configured ?? true),
+      configured: Boolean(data?.configured),
+      verified,
+      status: typeof data?.status === 'string' ? data.status : 'unknown',
+      reference: typeof data?.reference === 'string' ? data.reference : undefined,
+      flwRef: typeof data?.flwRef === 'string' ? data.flwRef : undefined,
+      transactionId: typeof data?.transactionId === 'string' ? data.transactionId : undefined,
+      amountNgn: typeof data?.amountNgn === 'number' ? data.amountNgn : undefined,
+      currency: typeof data?.currency === 'string' ? data.currency : undefined,
+      payerName: typeof data?.payerName === 'string' ? data.payerName : undefined,
+      message: toErrorText(
+        data?.message,
+        verified ? 'Payment verified with Flutterwave.' : 'Payment not confirmed yet.'
+      ),
+    };
+  } catch {
+    const errMsg = 'Could not reach the payment verification server right now.';
+    return {
+      configured: false,
       verified: false,
       status: 'error',
-      message: data?.error || data?.message || 'Could not verify payment with Flutterwave right now.',
-      error: data?.error || data?.message,
+      message: errMsg,
+      error: errMsg,
     };
   }
-
-  return {
-    configured: Boolean(data?.configured),
-    verified: Boolean(data?.verified),
-    status: data?.status || 'unknown',
-    reference: data?.reference,
-    flwRef: data?.flwRef,
-    transactionId: data?.transactionId,
-    amountNgn: data?.amountNgn,
-    currency: data?.currency,
-    payerName: data?.payerName,
-    message: data?.message || (data?.verified ? 'Payment verified with Flutterwave.' : 'Payment not confirmed yet.'),
-  };
 }

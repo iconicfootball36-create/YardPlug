@@ -1,0 +1,152 @@
+interface ApiReq {
+  method?: string;
+  query?: Record<string, string | string[] | undefined>;
+}
+
+interface ApiRes {
+  setHeader: (name: string, value: string) => void;
+  status: (code: number) => { json: (body: unknown) => void };
+}
+
+const BLUE_TICK_FEE_NGN = 1000;
+const FLW_API_BASE = 'https://api.flutterwave.com/v3';
+
+function getSecretKey(): string {
+  const raw = (process.env.FLUTTERWAVE_SECRET_KEY || '').trim();
+  if (!raw || raw.startsWith('MY_')) return '';
+  return raw;
+}
+
+function getQueryParam(req: ApiReq, key: string): string {
+  const raw = req.query?.[key];
+  if (Array.isArray(raw)) return (raw[0] || '').trim();
+  return (raw || '').trim();
+}
+
+function isValidTxRef(raw: string): boolean {
+  return /^[a-zA-Z0-9_-]{4,120}$/.test(raw);
+}
+
+function isValidTransactionId(raw: string): boolean {
+  return /^\d{1,32}$/.test(raw);
+}
+
+export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    res.status(405).json({ error: 'Method not allowed.' });
+    return;
+  }
+
+  const secretKey = getSecretKey();
+  if (!secretKey) {
+    res.status(200).json({
+      configured: false,
+      verified: false,
+      status: 'unconfigured',
+      message:
+        'Flutterwave is not configured yet. Add FLUTTERWAVE_SECRET_KEY in your hosting environment variables and redeploy.',
+    });
+    return;
+  }
+
+  const transactionId = getQueryParam(req, 'transaction_id');
+  const txRef = getQueryParam(req, 'tx_ref');
+  const storeId = getQueryParam(req, 'store_id');
+
+  if (!transactionId && !txRef) {
+    res.status(400).json({ error: 'Provide either transaction_id or tx_ref to verify payment.' });
+    return;
+  }
+  if (transactionId && !isValidTransactionId(transactionId)) {
+    res.status(400).json({ error: 'Invalid transaction_id format.' });
+    return;
+  }
+  if (txRef && !isValidTxRef(txRef)) {
+    res.status(400).json({ error: 'Invalid tx_ref format.' });
+    return;
+  }
+
+  const verifyUrl = transactionId
+    ? `${FLW_API_BASE}/transactions/${encodeURIComponent(transactionId)}/verify`
+    : `${FLW_API_BASE}/transactions/verify_by_reference?tx_ref=${encodeURIComponent(txRef)}`;
+
+  try {
+    const flwResponse = await fetch(verifyUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        'Content-Type': 'application/json',
+      },
+    });
+
+    const flwJson = (await flwResponse.json().catch(() => null)) as {
+      status?: string;
+      message?: string;
+      data?: {
+        id?: number | string;
+        tx_ref?: string;
+        flw_ref?: string;
+        status?: string;
+        amount?: number;
+        currency?: string;
+        customer?: { name?: string };
+        meta?: { storeId?: string };
+      };
+    } | null;
+
+    if (!flwResponse.ok || flwJson?.status !== 'success' || !flwJson?.data) {
+      res.status(200).json({
+        configured: true,
+        verified: false,
+        status: 'not_found',
+        reference: txRef || undefined,
+        message: flwJson?.message || 'No matching Flutterwave transaction found yet.',
+      });
+      return;
+    }
+
+    const tx = flwJson.data;
+    const amountNgn = Number(tx.amount || 0);
+    const currency = String(tx.currency || '').toUpperCase();
+    const txStatus = String(tx.status || '').toLowerCase();
+    const returnedTxRef = String(tx.tx_ref || '');
+    const refMatches = !txRef || returnedTxRef === txRef;
+    const storeMatches = !storeId || !tx.meta?.storeId || String(tx.meta.storeId) === storeId;
+    const amountValid = currency === 'NGN' && amountNgn >= BLUE_TICK_FEE_NGN;
+    const verified = txStatus === 'successful' && refMatches && storeMatches && amountValid;
+
+    let message = 'Payment verified with Flutterwave.';
+    if (!verified) {
+      if (txStatus !== 'successful') {
+        message = `Flutterwave reports this payment is currently "${txStatus || 'pending'}".`;
+      } else if (!amountValid) {
+        message = `Payment amount (${currency} ${amountNgn}) does not meet the required ₦${BLUE_TICK_FEE_NGN.toLocaleString('en-NG')} fee.`;
+      } else if (!refMatches) {
+        message = 'Transaction reference does not match your checkout session.';
+      } else if (!storeMatches) {
+        message = 'This transaction belongs to a different store.';
+      }
+    }
+
+    res.status(200).json({
+      configured: true,
+      verified,
+      status: txStatus || 'unknown',
+      reference: returnedTxRef,
+      flwRef: tx.flw_ref ? String(tx.flw_ref) : undefined,
+      transactionId: tx.id !== undefined ? String(tx.id) : undefined,
+      amountNgn,
+      currency,
+      payerName: tx.customer?.name || undefined,
+      message,
+    });
+  } catch {
+    res.status(502).json({
+      configured: true,
+      verified: false,
+      status: 'error',
+      error: 'Could not reach Flutterwave verification servers right now.',
+    });
+  }
+}
