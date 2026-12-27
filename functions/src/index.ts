@@ -10,12 +10,20 @@
  */
 import * as crypto from 'crypto';
 import * as admin from 'firebase-admin';
+import { getFirestore } from 'firebase-admin/firestore';
 import { onDocumentCreated, onDocumentWritten, onDocumentUpdated } from 'firebase-functions/v2/firestore';
+import { onRequest } from 'firebase-functions/v2/https';
+import { defineSecret } from 'firebase-functions/params';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { logger } from 'firebase-functions/v2';
 
+const FIRESTORE_DATABASE_ID = 'ai-studio-59e21106-d042-4981-a7d4-a25c2d9cae24';
+const BLUE_TICK_FEE_NGN = 1000;
+const FLUTTERWAVE_SECRET_KEY = defineSecret('FLUTTERWAVE_SECRET_KEY');
+const FLUTTERWAVE_WEBHOOK_HASH = defineSecret('FLUTTERWAVE_WEBHOOK_HASH');
+
 admin.initializeApp();
-const db = admin.firestore();
+const db = getFirestore(admin.app(), FIRESTORE_DATABASE_ID);
 const messaging = admin.messaging();
 
 type NotificationCategory = 'orders' | 'bookings' | 'messages' | 'updates' | 'promotions';
@@ -1024,4 +1032,333 @@ export const onVendorApplicationWritten = onDocumentWritten(
     });
   }
 );
+
+/* -------------------------------------------------------------------------- */
+/* Flutterwave V4 Webhook (HMAC-SHA256 Base64 + Server-Side Re-Verification)  */
+/* -------------------------------------------------------------------------- */
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function verifyFlutterwaveV4Signature(
+  rawBody: Buffer,
+  signatureHeader: string,
+  secretHash: string
+): boolean {
+  if (!rawBody?.length || !signatureHeader || !secretHash) return false;
+  const expectedBase64 = crypto
+    .createHmac('sha256', secretHash)
+    .update(rawBody)
+    .digest('base64');
+  return timingSafeEqualString(expectedBase64, signatureHeader.trim());
+}
+
+interface VerifiedChargeSummary {
+  verified: boolean;
+  verificationSource: 'flutterwave_v4_oauth' | 'flutterwave_v3_key' | 'unavailable';
+  status: string;
+  reference: string;
+  chargeId: string;
+  amountNgn: number;
+  currency: string;
+  reason?: string;
+}
+
+async function fetchFlutterwaveV4AccessToken(
+  clientId: string,
+  clientSecret: string
+): Promise<string> {
+  const tokenRes = await fetch(
+    'https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect/token',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        grant_type: 'client_credentials',
+      }).toString(),
+    }
+  );
+  if (!tokenRes.ok) {
+    throw new Error(`Flutterwave V4 OAuth token request failed with HTTP ${tokenRes.status}`);
+  }
+  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  if (!tokenJson.access_token) {
+    throw new Error('Flutterwave V4 OAuth response did not include access_token');
+  }
+  return tokenJson.access_token;
+}
+
+async function verifyChargeWithFlutterwave(params: {
+  chargeId: string;
+  reference: string;
+  secretKey: string;
+}): Promise<VerifiedChargeSummary> {
+  const clientId = (process.env.FLUTTERWAVE_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.FLUTTERWAVE_CLIENT_SECRET || '').trim();
+  const flwEnv = (process.env.FLUTTERWAVE_ENV || 'live').trim().toLowerCase();
+
+  // Preferred path: official Flutterwave V4 OAuth 2.0 + /charges/{id} retrieval.
+  if (clientId && clientSecret && params.chargeId && /^[a-zA-Z0-9_-]{3,120}$/.test(params.chargeId)) {
+    const baseUrl =
+      flwEnv === 'sandbox'
+        ? 'https://developersandbox-api.flutterwave.com'
+        : 'https://api.flutterwave.com';
+    const accessToken = await fetchFlutterwaveV4AccessToken(clientId, clientSecret);
+    const traceId = `yp-wh-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const res = await fetch(`${baseUrl}/charges/${encodeURIComponent(params.chargeId)}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'X-Trace-Id': traceId,
+        'Content-Type': 'application/json',
+      },
+    });
+    if (res.status >= 500) {
+      throw new Error(`Flutterwave V4 retrieve charge failed with HTTP ${res.status}`);
+    }
+    const json = (await res.json().catch(() => null)) as {
+      status?: string;
+      data?: {
+        id?: string | number;
+        reference?: string;
+        status?: string;
+        amount?: number | string;
+        currency?: string;
+      };
+    } | null;
+
+    if (!res.ok || !json?.data) {
+      return {
+        verified: false,
+        verificationSource: 'flutterwave_v4_oauth',
+        status: 'not_found',
+        reference: params.reference,
+        chargeId: params.chargeId,
+        amountNgn: 0,
+        currency: '',
+        reason: `V4 charge lookup returned HTTP ${res.status}`,
+      };
+    }
+
+    const tx = json.data;
+    const txStatus = String(tx.status || '').toLowerCase();
+    const txCurrency = String(tx.currency || '').toUpperCase();
+    const txAmount = Number(tx.amount || 0);
+    const txRef = String(tx.reference || params.reference);
+    const verified =
+      (txStatus === 'succeeded' || txStatus === 'successful') &&
+      txCurrency === 'NGN' &&
+      txAmount >= BLUE_TICK_FEE_NGN &&
+      (!params.reference || txRef === params.reference);
+
+    return {
+      verified,
+      verificationSource: 'flutterwave_v4_oauth',
+      status: txStatus,
+      reference: txRef,
+      chargeId: String(tx.id ?? params.chargeId),
+      amountNgn: txAmount,
+      currency: txCurrency,
+      reason: verified ? undefined : `status=${txStatus}, currency=${txCurrency}, amount=${txAmount}`,
+    };
+  }
+
+  // Fallback path when only V3 FLUTTERWAVE_SECRET_KEY is configured.
+  if (params.secretKey && params.chargeId && /^\d{1,32}$/.test(params.chargeId)) {
+    const res = await fetch(
+      `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(params.chargeId)}/verify`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${params.secretKey}`,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
+    if (res.status >= 500) {
+      throw new Error(`Flutterwave V3 verify failed with HTTP ${res.status}`);
+    }
+    const json = (await res.json().catch(() => null)) as {
+      status?: string;
+      data?: {
+        id?: number | string;
+        tx_ref?: string;
+        status?: string;
+        amount?: number;
+        currency?: string;
+      };
+    } | null;
+
+    if (!res.ok || json?.status !== 'success' || !json?.data) {
+      return {
+        verified: false,
+        verificationSource: 'flutterwave_v3_key',
+        status: 'not_found',
+        reference: params.reference,
+        chargeId: params.chargeId,
+        amountNgn: 0,
+        currency: '',
+        reason: `V3 transaction verify returned HTTP ${res.status}`,
+      };
+    }
+
+    const tx = json.data;
+    const txStatus = String(tx.status || '').toLowerCase();
+    const txCurrency = String(tx.currency || '').toUpperCase();
+    const txAmount = Number(tx.amount || 0);
+    const txRef = String(tx.tx_ref || params.reference);
+    const verified =
+      txStatus === 'successful' &&
+      txCurrency === 'NGN' &&
+      txAmount >= BLUE_TICK_FEE_NGN &&
+      (!params.reference || txRef === params.reference);
+
+    return {
+      verified,
+      verificationSource: 'flutterwave_v3_key',
+      status: txStatus,
+      reference: txRef,
+      chargeId: String(tx.id ?? params.chargeId),
+      amountNgn: txAmount,
+      currency: txCurrency,
+      reason: verified ? undefined : `status=${txStatus}, currency=${txCurrency}, amount=${txAmount}`,
+    };
+  }
+
+  return {
+    verified: false,
+    verificationSource: 'unavailable',
+    status: 'unverified',
+    reference: params.reference,
+    chargeId: params.chargeId,
+    amountNgn: 0,
+    currency: '',
+    reason: 'Server re-verification skipped: configure FLUTTERWAVE_CLIENT_ID and FLUTTERWAVE_CLIENT_SECRET (V4) or ensure numeric V3 transaction id.',
+  };
+}
+
+export const flutterwaveWebhookV4 = onRequest(
+  {
+    region: 'europe-west2',
+    secrets: [FLUTTERWAVE_WEBHOOK_HASH, FLUTTERWAVE_SECRET_KEY],
+    maxInstances: 10,
+  },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.set('Allow', 'POST');
+      res.status(405).json({ error: 'Method not allowed' });
+      return;
+    }
+
+    const secretHash = (FLUTTERWAVE_WEBHOOK_HASH.value() || '').trim();
+    const secretKey = (FLUTTERWAVE_SECRET_KEY.value() || '').trim();
+    const signatureHeader = String(req.header('flutterwave-signature') || '').trim();
+
+    if (!secretHash) {
+      logger.error('flutterwaveWebhookV4: FLUTTERWAVE_WEBHOOK_HASH secret is not configured');
+      res.status(500).json({ error: 'Webhook secret not configured' });
+      return;
+    }
+
+    if (!verifyFlutterwaveV4Signature(req.rawBody, signatureHeader, secretHash)) {
+      logger.warn('flutterwaveWebhookV4: Rejected request with invalid flutterwave-signature');
+      res.status(401).json({ error: 'Invalid webhook signature' });
+      return;
+    }
+
+    const payload = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      id?: string | number;
+      type?: string;
+      event?: string;
+      timestamp?: number | string;
+      data?: {
+        id?: string | number;
+        reference?: string;
+        tx_ref?: string;
+        status?: string;
+        currency?: string;
+        amount?: number | string;
+        meta?: Record<string, unknown>;
+      };
+    };
+
+    const eventType = String(payload.type || payload.event || 'unknown').slice(0, 100);
+    const data = payload.data && typeof payload.data === 'object' ? payload.data : {};
+    const chargeId = data.id !== undefined ? String(data.id).trim().slice(0, 120) : '';
+    const reference = String(data.reference || data.tx_ref || '').trim().slice(0, 120);
+
+    // Deterministic idempotency key derived from raw body hash so replays are safe.
+    const bodyHash = crypto.createHash('sha256').update(req.rawBody).digest('hex').slice(0, 32);
+    const eventDocId = `flw_${bodyHash}`;
+    const eventRef = db.collection('flutterwaveWebhookEvents').doc(eventDocId);
+
+    const existing = await eventRef.get();
+    if (existing.exists) {
+      res.status(200).json({ received: true, duplicate: true });
+      return;
+    }
+
+    let check: VerifiedChargeSummary;
+    try {
+      check = await verifyChargeWithFlutterwave({
+        chargeId,
+        reference,
+        secretKey,
+      });
+    } catch (err) {
+      // Return 500 on transient upstream verification failures so Flutterwave retries.
+      logger.error('flutterwaveWebhookV4: Upstream verification error', err);
+      res.status(500).json({ error: 'Temporary verification failure' });
+      return;
+    }
+
+    try {
+      await eventRef.create({
+        id: eventDocId,
+        eventType,
+        chargeId,
+        reference: check.reference || reference,
+        verified: check.verified,
+        verificationSource: check.verificationSource,
+        transactionStatus: check.status,
+        amountNgn: check.amountNgn,
+        currency: check.currency,
+        reason: check.reason || null,
+        receivedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: number | string })?.code;
+      if (code === 6 || code === 'already-exists') {
+        res.status(200).json({ received: true, duplicate: true });
+        return;
+      }
+      logger.error('flutterwaveWebhookV4: Failed to persist webhook audit event', err);
+      res.status(500).json({ error: 'Could not record webhook event' });
+      return;
+    }
+
+    // Important: Payment verification never auto-grants Blue Tick without manual admin identity review.
+    logger.info('flutterwaveWebhookV4: Processed signed webhook', {
+      eventDocId,
+      eventType,
+      reference: check.reference || reference,
+      verified: check.verified,
+      verificationSource: check.verificationSource,
+      transactionStatus: check.status,
+    });
+
+    res.status(200).json({
+      received: true,
+      verified: check.verified,
+      verificationSource: check.verificationSource,
+    });
+  }
+);
+
 

@@ -24,6 +24,7 @@ import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
 import { db } from '../../lib/firebase';
+import { verifyFlutterwavePayment, type FlutterwaveVerifyResult } from '../../services/payments';
 import { formatFileSize, getProtectedEvidenceUrl } from '../../services/vendorEvidence';
 import {
   Booking,
@@ -87,6 +88,8 @@ export const AdminPage: React.FC = () => {
   const [rejectNote, setRejectNote] = useState('');
   const [blueTickDeclineNote, setBlueTickDeclineNote] = useState('');
   const [blueTickAdminNote, setBlueTickAdminNote] = useState('');
+  const [flwChecks, setFlwChecks] = useState<Record<string, FlutterwaveVerifyResult>>({});
+  const [checkingFlwId, setCheckingFlwId] = useState<string | null>(null);
   const [pkgName, setPkgName] = useState('');
   const [pkgDesc, setPkgDesc] = useState('');
   const [pkgPriceNaira, setPkgPriceNaira] = useState('2500');
@@ -709,10 +712,55 @@ export const AdminPage: React.FC = () => {
                           )}
                         </div>
                       )}
+                      {flwChecks[req.id] && (
+                        <p
+                          className={`text-xs rounded-lg px-2.5 py-1.5 border inline-flex items-center gap-1.5 ${
+                            flwChecks[req.id].verified
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : flwChecks[req.id].configured === false
+                              ? 'border-amber-200 bg-amber-50 text-amber-900'
+                              : 'border-rose-200 bg-rose-50 text-rose-800'
+                          }`}
+                        >
+                          {flwChecks[req.id].verified ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>
+                            {flwChecks[req.id].message}
+                            {flwChecks[req.id].verified && flwChecks[req.id].transactionId
+                              ? ` (Tx ID: ${flwChecks[req.id].transactionId})`
+                              : ''}
+                          </span>
+                        </p>
+                      )}
                     </div>
 
                     {req.status === 'pending' && (
                       <div className="flex flex-wrap gap-2 shrink-0">
+                        {req.paymentMethod === 'flutterwave_pending' && (
+                          <button
+                            type="button"
+                            disabled={checkingFlwId === req.id || busyAction !== null}
+                            onClick={async () => {
+                              setCheckingFlwId(req.id);
+                              try {
+                                const result = await verifyFlutterwavePayment({
+                                  txRef: req.paymentReference,
+                                  storeId: req.storeId,
+                                });
+                                setFlwChecks((prev) => ({ ...prev, [req.id]: result }));
+                              } finally {
+                                setCheckingFlwId(null);
+                              }
+                            }}
+                            className="min-h-[38px] px-3.5 rounded-xl border border-[#2457D6]/30 bg-[#2457D6]/5 text-[#2457D6] text-xs font-semibold hover:bg-[#2457D6]/10 disabled:opacity-60 inline-flex items-center gap-1.5"
+                          >
+                            <SearchCheck className="w-4 h-4" />
+                            {checkingFlwId === req.id ? 'Checking…' : 'Check Flutterwave'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={busyAction !== null}

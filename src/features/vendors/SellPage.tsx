@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { sendEmailVerification } from 'firebase/auth';
 import {
   AlertCircle,
@@ -39,11 +39,17 @@ import {
 } from 'lucide-react';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
+import { BusinessHoursPicker } from '../../components/BusinessHoursPicker';
 import { ListingVisual } from '../../components/ListingVisual';
 import { DualPresenceBar } from '../../components/PresenceBadge';
 import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
 import { usePresenceMap } from '../../hooks/usePresence';
-import { initiateBackendPayment } from '../../services/payments';
+import {
+  getFlutterwaveStatus,
+  initiateBlueTickFlutterwavePayment,
+  verifyFlutterwavePayment,
+  type FlutterwaveVerifyResult,
+} from '../../services/payments';
 import {
   MAX_EVIDENCE_FILES,
   deleteVendorEvidence,
@@ -114,8 +120,11 @@ export const SellPage: React.FC = () => {
     pushToast,
   } = useMarketplace();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [tab, setTab] = useState<VendorTab>('overview');
+  const [tab, setTab] = useState<VendorTab>(() =>
+    searchParams.get('tab') === 'bluetick' ? 'bluetick' : 'overview'
+  );
   const [editingApplication, setEditingApplication] = useState(false);
   const [step, setStep] = useState<number>(1);
   const [submitting, setSubmitting] = useState(false);
@@ -241,9 +250,100 @@ export const SellPage: React.FC = () => {
   const [blueTickError, setBlueTickError] = useState<string | null>(null);
   const [submittingBlueTick, setSubmittingBlueTick] = useState(false);
   const [generatingFlwRef, setGeneratingFlwRef] = useState(false);
+  const [flwConfigured, setFlwConfigured] = useState<boolean | null>(null);
+  const [flwPaymentUrl, setFlwPaymentUrl] = useState<string | null>(null);
+  const [flwTxRef, setFlwTxRef] = useState('');
+  const [flwStatusNote, setFlwStatusNote] = useState<string | null>(null);
+  const [verifyingFlw, setVerifyingFlw] = useState(false);
+  const [flwVerifiedResult, setFlwVerifiedResult] = useState<FlutterwaveVerifyResult | null>(null);
+  const handledFlwReturnRef = useRef<string>('');
 
   const isEmailVerified = Boolean(firebaseUser?.emailVerified || emailVerifiedLocal);
   const accountEmail = firebaseUser?.email || profile?.email || '';
+
+  useEffect(() => {
+    if (tab !== 'bluetick') return;
+    let cancelled = false;
+    void getFlutterwaveStatus().then((status) => {
+      if (!cancelled) {
+        setFlwConfigured(status.configured);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab]);
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    const txRef = (searchParams.get('tx_ref') || '').trim();
+    const transactionId = (searchParams.get('transaction_id') || '').trim();
+    const statusParam = (searchParams.get('status') || '').trim().toLowerCase();
+
+    if (paramTab === 'bluetick') {
+      setTab('bluetick');
+    }
+
+    if (!myStore || (!txRef && !transactionId)) return;
+    const returnKey = `${txRef}:${transactionId}:${statusParam}`;
+    if (handledFlwReturnRef.current === returnKey) return;
+    handledFlwReturnRef.current = returnKey;
+
+    setTab('bluetick');
+    setBlueTickMethod('flutterwave_pending');
+    if (txRef) {
+      setFlwTxRef(txRef);
+      setBlueTickRef(txRef);
+    }
+
+    if (statusParam === 'cancelled' || statusParam === 'canceled') {
+      setFlwStatusNote('Flutterwave checkout was cancelled before payment completed.');
+      const next = new URLSearchParams(searchParams);
+      next.delete('status');
+      next.delete('transaction_id');
+      next.delete('tx_ref');
+      setSearchParams(next, { replace: true });
+      return;
+    }
+
+    setVerifyingFlw(true);
+    setBlueTickError(null);
+    setFlwStatusNote('Checking your payment with Flutterwave…');
+    void verifyFlutterwavePayment({
+      transactionId: transactionId || undefined,
+      txRef: txRef || undefined,
+      storeId: myStore.id,
+    })
+      .then((res) => {
+        setFlwConfigured(res.configured);
+        setFlwVerifiedResult(res);
+        if (res.reference) {
+          setFlwTxRef(res.reference);
+          setBlueTickRef(res.reference);
+        }
+        if (res.payerName) {
+          setBlueTickPayer((prev) => prev.trim() || res.payerName || '');
+        }
+        if (res.verified) {
+          setFlwStatusNote(null);
+          pushToast(
+            'Payment verified',
+            'Your ₦1,000 Flutterwave payment is confirmed. Submit your details below for manual review.',
+            'success'
+          );
+        } else {
+          setFlwStatusNote(res.message);
+        }
+      })
+      .finally(() => {
+        setVerifyingFlw(false);
+        const next = new URLSearchParams(searchParams);
+        next.delete('status');
+        next.delete('transaction_id');
+        next.delete('tx_ref');
+        setSearchParams(next, { replace: true });
+      });
+  }, [myStore, pushToast, searchParams, setSearchParams]);
 
   const effectiveStatus = useMemo(() => {
     if (myStore?.status === 'suspended' || myApplication?.status === 'suspended') {
@@ -1427,21 +1527,82 @@ export const SellPage: React.FC = () => {
     }
   };
 
-  const handleGenerateFlutterwaveRef = async () => {
+  const handleStartFlutterwaveCheckout = async () => {
     setGeneratingFlwRef(true);
     setBlueTickError(null);
+    setFlwStatusNote(null);
+    setFlwVerifiedResult(null);
     try {
-      const res = await initiateBackendPayment({
-        orderId: myStore.id,
-        amountKobo: BLUE_TICK_FEE_KOBO,
-        customerEmail: accountEmail || 'vendor@yardplug.ng',
-        customerName: blueTickPayer.trim() || myStore.name,
-        customerPhone: myApplication?.contactPhone || '08000000000',
-        currency: 'NGN',
+      const email = accountEmail.trim();
+      if (!email) {
+        setBlueTickError('A valid email address on your account is required to pay with Flutterwave.');
+        return;
+      }
+      const res = await initiateBlueTickFlutterwavePayment({
+        storeId: myStore.id,
+        storeName: myStore.name,
+        customerEmail: email,
+        customerName: btFullName.trim() || blueTickPayer.trim() || myStore.name,
+        customerPhone: myApplication?.contactPhone || myStore.whatsappPhone || '',
+        redirectUrl: `${window.location.origin}/sell?tab=bluetick`,
       });
-      setBlueTickRef(res.reference);
+      setFlwConfigured(res.configured);
+      if (res.error) {
+        setBlueTickError(res.error);
+        return;
+      }
+      if (res.reference) {
+        setFlwTxRef(res.reference);
+        setBlueTickRef(res.reference);
+      }
+      if (!res.configured) {
+        setFlwPaymentUrl(null);
+        setFlwStatusNote(res.message);
+        return;
+      }
+      if (res.paymentUrl) {
+        setFlwPaymentUrl(res.paymentUrl);
+        setFlwStatusNote('Checkout link ready. Complete payment on Flutterwave, then click "Verify payment" below.');
+      }
     } finally {
       setGeneratingFlwRef(false);
+    }
+  };
+
+  const handleVerifyFlutterwave = async () => {
+    const refToCheck = (flwTxRef || blueTickRef).trim();
+    if (refToCheck.length < 4) {
+      setBlueTickError('Start Flutterwave checkout or enter your tx_ref first.');
+      return;
+    }
+    setVerifyingFlw(true);
+    setBlueTickError(null);
+    try {
+      const res = await verifyFlutterwavePayment({
+        txRef: refToCheck,
+        storeId: myStore.id,
+      });
+      setFlwConfigured(res.configured);
+      setFlwVerifiedResult(res);
+      if (res.reference) {
+        setFlwTxRef(res.reference);
+        setBlueTickRef(res.reference);
+      }
+      if (res.payerName && !blueTickPayer.trim()) {
+        setBlueTickPayer(res.payerName);
+      }
+      if (res.verified) {
+        setFlwStatusNote(null);
+        pushToast(
+          'Payment verified',
+          'Flutterwave confirmed your ₦1,000 payment. Complete and submit the form below.',
+          'success'
+        );
+      } else {
+        setFlwStatusNote(res.message);
+      }
+    } finally {
+      setVerifyingFlw(false);
     }
   };
 
@@ -1453,6 +1614,47 @@ export const SellPage: React.FC = () => {
       setBlueTickError('Enter a payment reference (at least 4 characters).');
       return;
     }
+
+    if (blueTickMethod === 'flutterwave_pending') {
+      if (flwConfigured === false) {
+        setBlueTickError(
+          'Live Flutterwave payments are not configured yet. Add FLUTTERWAVE_SECRET_KEY in Settings -> Secrets, or use Bank Transfer.'
+        );
+        return;
+      }
+
+      const alreadyVerified =
+        flwVerifiedResult?.verified &&
+        (!flwVerifiedResult.reference || flwVerifiedResult.reference === cleanRef);
+
+      if (!alreadyVerified) {
+        setSubmittingBlueTick(true);
+        try {
+          const check = await verifyFlutterwavePayment({
+            txRef: cleanRef,
+            storeId: myStore.id,
+          });
+          setFlwConfigured(check.configured);
+          setFlwVerifiedResult(check);
+          if (!check.configured) {
+            setBlueTickError(
+              'Live Flutterwave payments are not configured yet. Add FLUTTERWAVE_SECRET_KEY in Settings -> Secrets, or use Bank Transfer.'
+            );
+            return;
+          }
+          if (!check.verified) {
+            setFlwStatusNote(check.message);
+            setBlueTickError(
+              check.message || 'Please complete your ₦1,000 Flutterwave payment before submitting.'
+            );
+            return;
+          }
+        } finally {
+          setSubmittingBlueTick(false);
+        }
+      }
+    }
+
     setSubmittingBlueTick(true);
     try {
       const ok = await submitBlueTickPayment({
@@ -1473,6 +1675,10 @@ export const SellPage: React.FC = () => {
         setBtIdNumber('');
         setBtIdDocUrl('');
         setBtBizProofUrl('');
+        setFlwPaymentUrl(null);
+        setFlwTxRef('');
+        setFlwStatusNote(null);
+        setFlwVerifiedResult(null);
       }
     } finally {
       setSubmittingBlueTick(false);
@@ -3020,18 +3226,98 @@ export const SellPage: React.FC = () => {
                   </p>
                 </div>
               ) : (
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 space-y-2">
-                  <p>
-                    Generate a payment reference for {formatNaira(BLUE_TICK_FEE_KOBO)} below. Your Blue Tick activates as soon as the payment is confirmed.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerateFlutterwaveRef()}
-                    disabled={generatingFlwRef}
-                    className="min-h-[36px] px-3 rounded-lg bg-[#2457D6] text-white text-xs font-semibold hover:bg-[#1B46B3] disabled:opacity-60"
-                  >
-                    {generatingFlwRef ? 'Generating…' : 'Generate Flutterwave reference'}
-                  </button>
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-600 space-y-3">
+                  <div className="flex items-start justify-between gap-2 flex-wrap">
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[#172C35]">Pay {formatNaira(BLUE_TICK_FEE_KOBO)} securely via Flutterwave</p>
+                      <p className="text-slate-600">
+                        Supports Nigerian debit cards, bank transfer, USSD, and OPay via Flutterwave Standard checkout.
+                      </p>
+                    </div>
+                    {flwConfigured === true && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Live
+                      </span>
+                    )}
+                    {flwConfigured === false && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                        <Clock className="w-3 h-3" />
+                        Setup required
+                      </span>
+                    )}
+                  </div>
+
+                  {flwVerifiedResult?.verified ? (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-emerald-900 space-y-1">
+                      <p className="font-bold inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                        Payment confirmed by Flutterwave
+                      </p>
+                      <p className="text-[11px] text-emerald-800">
+                        {formatNaira((flwVerifiedResult.amountNgn || 1000) * 100)} received · Ref:{' '}
+                        <span className="font-mono font-semibold">{flwVerifiedResult.reference}</span>
+                        {flwVerifiedResult.transactionId ? ` · Tx ID: ${flwVerifiedResult.transactionId}` : ''}
+                      </p>
+                      <p className="text-[11px] text-emerald-800">
+                        Complete your identity details below and submit your application for manual admin review.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleStartFlutterwaveCheckout()}
+                          disabled={generatingFlwRef || verifyingFlw}
+                          className="min-h-[38px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3] disabled:opacity-60 inline-flex items-center gap-1.5"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          {generatingFlwRef
+                            ? 'Connecting to Flutterwave…'
+                            : flwPaymentUrl
+                            ? `Restart ${formatNaira(BLUE_TICK_FEE_KOBO)} checkout`
+                            : `Pay ${formatNaira(BLUE_TICK_FEE_KOBO)} with Flutterwave`}
+                        </button>
+
+                        {flwPaymentUrl && (
+                          <a
+                            href={flwPaymentUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[38px] px-4 rounded-xl bg-[#F5A623] text-[#172C35] text-xs font-bold hover:bg-[#E09515] inline-flex items-center gap-1.5"
+                          >
+                            Open Flutterwave Checkout
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+
+                        {(flwTxRef || blueTickRef.trim().length >= 4) && flwConfigured !== false && (
+                          <button
+                            type="button"
+                            onClick={() => void handleVerifyFlutterwave()}
+                            disabled={verifyingFlw || generatingFlwRef}
+                            className="min-h-[38px] px-3.5 rounded-xl border border-slate-300 bg-white text-[#172C35] text-xs font-semibold hover:bg-slate-100 disabled:opacity-60 inline-flex items-center gap-1.5"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${verifyingFlw ? 'animate-spin' : ''}`} />
+                            {verifyingFlw ? 'Verifying…' : "I've paid — Verify payment"}
+                          </button>
+                        )}
+                      </div>
+
+                      {flwStatusNote && (
+                        <div
+                          className={`rounded-lg border px-3 py-2 text-[11px] leading-relaxed ${
+                            flwConfigured === false
+                              ? 'border-amber-200 bg-amber-50 text-amber-900'
+                              : 'border-blue-200 bg-blue-50 text-blue-900'
+                          }`}
+                        >
+                          {flwStatusNote}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
 
@@ -3180,9 +3466,18 @@ export const SellPage: React.FC = () => {
                     maxLength={120}
                     value={blueTickRef}
                     onChange={(e) => setBlueTickRef(e.target.value)}
-                    placeholder="e.g., TRF-9048271 or YP-FLW-..."
+                    placeholder={
+                      blueTickMethod === 'flutterwave_pending'
+                        ? 'Auto-filled after starting Flutterwave (YP-BT-...)'
+                        : 'e.g., 0000142501... or TRF-9048271'
+                    }
                     className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm font-mono"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500 leading-relaxed">
+                    {blueTickMethod === 'flutterwave_pending'
+                      ? 'Your unique Flutterwave tracking code (tx_ref), filled automatically when you start checkout.'
+                      : 'The unique receipt / session ID on your bank transfer alert so our team can confirm your payment.'}
+                  </p>
                 </div>
               </div>
 
@@ -3511,36 +3806,23 @@ export const SellPage: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-loc">
-                  Operating location
-                </label>
-                <select
-                  id="st-loc"
-                  value={storeLoc}
-                  onChange={(e) => setStoreLoc(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
-                >
-                  {NIGERIA_LOCATIONS.map((l) => (
-                    <option key={l} value={l}>{l}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-hours">
-                  Opening / business hours
-                </label>
-                <input
-                  id="st-hours"
-                  maxLength={120}
-                  value={storeHours}
-                  onChange={(e) => setStoreHours(e.target.value)}
-                  placeholder="e.g., Mon–Sat · 8:00 AM – 7:00 PM"
-                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
-                />
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-loc">
+                Operating location
+              </label>
+              <select
+                id="st-loc"
+                value={storeLoc}
+                onChange={(e) => setStoreLoc(e.target.value)}
+                className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                {NIGERIA_LOCATIONS.map((l) => (
+                  <option key={l} value={l}>{l}</option>
+                ))}
+              </select>
             </div>
+
+            <BusinessHoursPicker value={storeHours} onChange={setStoreHours} />
 
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="st-address">
