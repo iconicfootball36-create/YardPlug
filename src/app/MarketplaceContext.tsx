@@ -254,7 +254,26 @@ interface MarketplaceContextValue {
   sendMessage: (
     conversationId: string,
     text: string,
-    options?: { messageId?: string }
+    options?: {
+      messageId?: string;
+      replyTo?: {
+        id: string;
+        senderName: string;
+        text: string;
+      };
+    }
+  ) => Promise<boolean>;
+  editMessage: (
+    conversationId: string,
+    messageId: string,
+    newText: string,
+    isLatestMessage?: boolean
+  ) => Promise<boolean>;
+  deleteMessage: (
+    conversationId: string,
+    messageId: string,
+    fallbackLatest?: { text: string; senderUid: string } | null,
+    wasLatestMessage?: boolean
   ) => Promise<boolean>;
   markConversationRead: (conversationId: string) => Promise<void>;
 
@@ -4398,7 +4417,14 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     async (
       conversationId: string,
       text: string,
-      options?: { messageId?: string }
+      options?: {
+        messageId?: string;
+        replyTo?: {
+          id: string;
+          senderName: string;
+          text: string;
+        };
+      }
     ): Promise<boolean> => {
       const clean = text.trim().slice(0, 1000);
       if (!clean || !profile) return false;
@@ -4451,15 +4477,29 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const nextBuyerUnread = isSelfChat || isBuyer ? 0 : safeBuyerUnread + 1;
       const nextVendorUnread = isSelfChat || !isBuyer ? 0 : safeVendorUnread + 1;
 
+      const replyRaw = options?.replyTo;
+      const cleanReplyId =
+        replyRaw?.id && /^[a-zA-Z0-9_-]{1,128}$/.test(replyRaw.id.trim())
+          ? replyRaw.id.trim()
+          : '';
+      const cleanReplySender = replyRaw?.senderName ? replyRaw.senderName.trim().slice(0, 100) : '';
+      const cleanReplyText = replyRaw?.text ? replyRaw.text.trim().slice(0, 240) : '';
+
       if (firebaseUser && !isDemoMode) {
         try {
-          await setDoc(doc(db, 'conversations', conversationId, 'messages', msgId), {
+          const msgPayload: Record<string, unknown> = {
             id: msgId,
             senderUid: firebaseUser.uid,
             senderName,
             text: clean,
             createdAt: serverTimestamp(),
-          });
+          };
+          if (cleanReplyId && cleanReplyText) {
+            msgPayload.replyToId = cleanReplyId;
+            if (cleanReplySender) msgPayload.replyToSenderName = cleanReplySender;
+            msgPayload.replyToText = cleanReplyText;
+          }
+          await setDoc(doc(db, 'conversations', conversationId, 'messages', msgId), msgPayload);
         } catch (err) {
           console.warn('Could not send message:', err);
           pushToast(
@@ -4524,6 +4564,125 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       conversationsRef.current = nextConversations;
       setConversations(nextConversations);
+      return true;
+    },
+    [firebaseUser, isDemoMode, profile, pushToast, reportPresence]
+  );
+
+  const editMessage = useCallback(
+    async (
+      conversationId: string,
+      messageId: string,
+      newText: string,
+      isLatestMessage = false
+    ): Promise<boolean> => {
+      const clean = newText.trim().slice(0, 1000);
+      if (!clean || !profile) return false;
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(conversationId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(messageId)) {
+        return false;
+      }
+
+      void reportPresence(true);
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'conversations', conversationId, 'messages', messageId), {
+            text: clean,
+            editedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Could not edit message:', err);
+          pushToast(
+            'Could not edit message',
+            err instanceof Error ? err.message : 'You can only edit messages you sent.',
+            'error'
+          );
+          return false;
+        }
+
+        if (isLatestMessage) {
+          try {
+            await updateDoc(doc(db, 'conversations', conversationId), {
+              lastMessageText: clean.slice(0, 240),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            console.warn('Message edited, but could not update conversation summary:', err);
+          }
+        }
+      }
+
+      if (isLatestMessage) {
+        const now = new Date().toISOString();
+        const nextConversations = conversationsRef.current.map((c) =>
+          c.id === conversationId
+            ? { ...c, lastMessageText: clean.slice(0, 240), updatedAt: now }
+            : c
+        );
+        conversationsRef.current = nextConversations;
+        setConversations(nextConversations);
+      }
+
+      return true;
+    },
+    [firebaseUser, isDemoMode, profile, pushToast, reportPresence]
+  );
+
+  const deleteMessage = useCallback(
+    async (
+      conversationId: string,
+      messageId: string,
+      fallbackLatest: { text: string; senderUid: string } | null = null,
+      wasLatestMessage = false
+    ): Promise<boolean> => {
+      if (!profile) return false;
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(conversationId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(messageId)) {
+        return false;
+      }
+
+      void reportPresence(true);
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await deleteDoc(doc(db, 'conversations', conversationId, 'messages', messageId));
+        } catch (err) {
+          console.warn('Could not delete message:', err);
+          pushToast(
+            'Could not delete message',
+            err instanceof Error ? err.message : 'You can only delete messages you sent.',
+            'error'
+          );
+          return false;
+        }
+
+        if (wasLatestMessage) {
+          try {
+            await updateDoc(doc(db, 'conversations', conversationId), {
+              lastMessageText: fallbackLatest ? fallbackLatest.text.slice(0, 240) : '',
+              lastSenderUid: fallbackLatest ? fallbackLatest.senderUid : '',
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            console.warn('Message deleted, but could not update conversation summary:', err);
+          }
+        }
+      }
+
+      if (wasLatestMessage) {
+        const now = new Date().toISOString();
+        const nextConversations = conversationsRef.current.map((c) =>
+          c.id === conversationId
+            ? {
+                ...c,
+                lastMessageText: fallbackLatest ? fallbackLatest.text.slice(0, 240) : '',
+                lastSenderUid: fallbackLatest ? fallbackLatest.senderUid : '',
+                updatedAt: now,
+              }
+            : c
+        );
+        conversationsRef.current = nextConversations;
+        setConversations(nextConversations);
+      }
+
       return true;
     },
     [firebaseUser, isDemoMode, profile, pushToast, reportPresence]
@@ -5353,6 +5512,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     reportPresence,
     startOrOpenConversation,
     sendMessage,
+    editMessage,
+    deleteMessage,
     markConversationRead,
     promotions,
     submitPromotion,

@@ -424,11 +424,16 @@ service cloud.firestore {
 
     function isValidMessage(data, messageId) {
       return data.keys().hasAll(['id', 'senderUid', 'senderName', 'text', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'senderUid', 'senderName', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'senderUid', 'senderName', 'text', 'replyToId', 'replyToSenderName', 'replyToText', 'editedAt', 'updatedAt', 'createdAt']) &&
         data.id == messageId &&
         isValidId(data.senderUid) &&
         isNonEmptyStr(data.senderName, 1, 100) &&
         isNonEmptyStr(data.text, 1, 1000) &&
+        (!('replyToId' in data) || isValidId(data.replyToId)) &&
+        isOptionalStr(data, 'replyToSenderName', 100) &&
+        isOptionalStr(data, 'replyToText', 240) &&
+        (!('editedAt' in data) || data.editedAt is timestamp) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp) &&
         data.createdAt is timestamp;
     }
 
@@ -993,8 +998,25 @@ service cloud.firestore {
           isConversationMember(conversationId) &&
           isValidMessage(incoming(), messageId) &&
           incoming().senderUid == request.auth.uid &&
+          !('editedAt' in incoming()) &&
+          !('updatedAt' in incoming()) &&
           incoming().createdAt == request.time;
-        allow update, delete: if false;
+        allow update: if isValidId(conversationId) &&
+          isValidId(messageId) &&
+          isValidMessage(incoming(), messageId) &&
+          isConversationMember(conversationId) &&
+          (existing().senderUid == request.auth.uid || isAdmin()) &&
+          incoming().id == existing().id &&
+          incoming().senderUid == existing().senderUid &&
+          incoming().senderName == existing().senderName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().editedAt == request.time &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt', 'updatedAt']);
+        allow delete: if isValidId(conversationId) &&
+          isValidId(messageId) &&
+          isConversationMember(conversationId) &&
+          (existing().senderUid == request.auth.uid || isAdmin());
       }
     }
 

@@ -457,6 +457,11 @@
         "senderUid": { "type": "string", "maxLength": 128 },
         "senderName": { "type": "string", "maxLength": 100 },
         "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToSenderName": { "type": "string", "maxLength": 100 },
+        "replyToText": { "type": "string", "maxLength": 240 },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "senderUid", "senderName", "text", "createdAt"]

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { ArrowLeft, MessageSquare, Send } from 'lucide-react';
+import { ArrowLeft, Check, MessageSquare, Pencil, Reply, Send, Trash2, X } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
@@ -11,6 +11,9 @@ import { db } from '../../lib/firebase';
 import { ChatMessage, Conversation } from '../../types/marketplace';
 import { createSafeId } from '../../utils/format';
 import { formatRelativeTime, toIsoString } from '../../utils/time';
+
+const SWIPE_REPLY_THRESHOLD = 44;
+const SWIPE_MAX_OFFSET = 72;
 
 export const MessagesPage: React.FC = () => {
   const { conversationId } = useParams<{ conversationId?: string }>();
@@ -24,7 +27,10 @@ export const MessagesPage: React.FC = () => {
     conversations,
     conversationsLoading,
     sendMessage,
+    editMessage,
+    deleteMessage,
     markConversationRead,
+    pushToast,
   } = useMarketplace();
 
   const verifiedStoreIds = useMemo(
@@ -40,7 +46,31 @@ export const MessagesPage: React.FC = () => {
   const [localDemoMessages, setLocalDemoMessages] = useState<Record<string, ChatMessage[]>>({});
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+
+  // Reply, Edit & Delete UI state
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+
+  // Swipe-to-reply gesture state
+  const [swipeState, setSwipeState] = useState<{ id: string; offset: number } | null>(null);
+  const swipeSessionRef = useRef<{
+    id: string;
+    mine: boolean;
+    startX: number;
+    startY: number;
+    locked: 'horizontal' | 'vertical' | null;
+    triggered: boolean;
+    offset: number;
+  } | null>(null);
+
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const messageRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const currentUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile?.uid || '';
 
@@ -68,6 +98,15 @@ export const MessagesPage: React.FC = () => {
   }, [activeConv, conversations]);
 
   const { presenceMap, nowMs } = usePresenceMap(presenceTargetUids);
+
+  useEffect(() => {
+    setReplyingTo(null);
+    setEditingMsgId(null);
+    setEditingText('');
+    setConfirmDeleteId(null);
+    setSwipeState(null);
+    swipeSessionRef.current = null;
+  }, [conversationId]);
 
   // Fallback listener for direct /messages/:conversationId refresh or >60 conversations
   useEffect(() => {
@@ -135,6 +174,11 @@ export const MessagesPage: React.FC = () => {
             senderUid: String(data.senderUid || ''),
             senderName: String(data.senderName || 'User'),
             text: String(data.text || ''),
+            replyToId: data.replyToId ? String(data.replyToId) : undefined,
+            replyToSenderName: data.replyToSenderName ? String(data.replyToSenderName) : undefined,
+            replyToText: data.replyToText ? String(data.replyToText) : undefined,
+            editedAt: data.editedAt ? toIsoString(data.editedAt) : undefined,
+            updatedAt: data.updatedAt ? toIsoString(data.updatedAt) : undefined,
             createdAt: toIsoString(data.createdAt),
             hasPendingTimestamp: !data.createdAt,
           };
@@ -179,9 +223,17 @@ export const MessagesPage: React.FC = () => {
     return extra.length > 0 ? [...messages, ...extra] : messages;
   }, [conversationId, messages, pendingByConv]);
 
+  const prevCountRef = useRef(0);
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (renderedMessages.length > prevCountRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+    prevCountRef.current = renderedMessages.length;
   }, [renderedMessages.length]);
+
+  useEffect(() => {
+    prevCountRef.current = 0;
+  }, [conversationId]);
 
   if (!authReady) {
     return <AuthCheckingState />;
@@ -210,22 +262,202 @@ export const MessagesPage: React.FC = () => {
     );
   }
 
+  const startReply = (msg: ChatMessage) => {
+    setReplyingTo(msg);
+    setEditingMsgId(null);
+    setConfirmDeleteId(null);
+    window.setTimeout(() => inputRef.current?.focus(), 20);
+  };
+
+  const scrollToMessage = (targetId?: string) => {
+    if (!targetId) return;
+    const node = messageRowRefs.current[targetId];
+    if (!node) {
+      pushToast('Original message removed', 'That message is no longer in this chat.', 'info');
+      return;
+    }
+    node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(targetId);
+    window.setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
+    }, 1500);
+  };
+
+  const handleBeginEdit = (msg: ChatMessage) => {
+    setEditingMsgId(msg.id);
+    setEditingText(msg.text);
+    setConfirmDeleteId(null);
+  };
+
+  const handleSaveEdit = async (msg: ChatMessage) => {
+    if (!activeConv || savingEdit) return;
+    const clean = editingText.trim().slice(0, 1000);
+    if (!clean) return;
+    if (clean === msg.text) {
+      setEditingMsgId(null);
+      setEditingText('');
+      return;
+    }
+
+    const isLatest =
+      renderedMessages.length > 0 && renderedMessages[renderedMessages.length - 1]?.id === msg.id;
+
+    setSavingEdit(true);
+    try {
+      const ok = await editMessage(activeConv.id, msg.id, clean, isLatest);
+      if (ok) {
+        if (!firebaseUser || isDemoMode) {
+          const now = new Date().toISOString();
+          setLocalDemoMessages((prev) => ({
+            ...prev,
+            [activeConv.id]: (prev[activeConv.id] || []).map((item) =>
+              item.id === msg.id
+                ? { ...item, text: clean, editedAt: now, updatedAt: now }
+                : item
+            ),
+          }));
+        }
+        setEditingMsgId(null);
+        setEditingText('');
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleConfirmDelete = async (msg: ChatMessage) => {
+    if (!activeConv || deletingMsgId) return;
+    const remaining = renderedMessages.filter((item) => item.id !== msg.id);
+    const wasLatest =
+      renderedMessages.length > 0 && renderedMessages[renderedMessages.length - 1]?.id === msg.id;
+    const lastRemaining = remaining.length > 0 ? remaining[remaining.length - 1] : null;
+    const fallbackLatest = lastRemaining
+      ? { text: lastRemaining.text, senderUid: lastRemaining.senderUid }
+      : null;
+
+    setDeletingMsgId(msg.id);
+    try {
+      const ok = await deleteMessage(activeConv.id, msg.id, fallbackLatest, wasLatest);
+      if (ok) {
+        if (!firebaseUser || isDemoMode) {
+          setLocalDemoMessages((prev) => ({
+            ...prev,
+            [activeConv.id]: (prev[activeConv.id] || []).filter((item) => item.id !== msg.id),
+          }));
+        }
+        if (replyingTo?.id === msg.id) {
+          setReplyingTo(null);
+        }
+        if (editingMsgId === msg.id) {
+          setEditingMsgId(null);
+          setEditingText('');
+        }
+        setConfirmDeleteId(null);
+      }
+    } finally {
+      setDeletingMsgId(null);
+    }
+  };
+
+  const handleTouchStart = (msg: ChatMessage, mine: boolean, isPending: boolean, e: React.TouchEvent) => {
+    if (isPending || editingMsgId === msg.id || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    swipeSessionRef.current = {
+      id: msg.id,
+      mine,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      locked: null,
+      triggered: false,
+      offset: 0,
+    };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const session = swipeSessionRef.current;
+    if (!session || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - session.startX;
+    const dy = touch.clientY - session.startY;
+
+    if (!session.locked) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx) * 1.1) {
+        session.locked = 'vertical';
+        return;
+      }
+      session.locked = 'horizontal';
+    }
+
+    if (session.locked !== 'horizontal') return;
+
+    // Allow swiping right on received messages, and swiping left (or right) on own messages
+    let offset = 0;
+    if (session.mine) {
+      offset =
+        dx < 0
+          ? Math.max(-SWIPE_MAX_OFFSET, dx * 0.75)
+          : Math.min(SWIPE_MAX_OFFSET * 0.7, dx * 0.55);
+    } else {
+      offset = dx > 0 ? Math.min(SWIPE_MAX_OFFSET, dx * 0.75) : 0;
+    }
+
+    session.offset = offset;
+    if (!session.triggered && Math.abs(offset) >= SWIPE_REPLY_THRESHOLD) {
+      session.triggered = true;
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(10);
+      }
+    }
+    setSwipeState({ id: session.id, offset });
+  };
+
+  const handleTouchEnd = (msg: ChatMessage) => {
+    const session = swipeSessionRef.current;
+    swipeSessionRef.current = null;
+    setSwipeState(null);
+    if (session && session.id === msg.id && Math.abs(session.offset) >= SWIPE_REPLY_THRESHOLD) {
+      startReply(msg);
+    }
+  };
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeConv || !draft.trim() || sending) return;
     const text = draft.trim();
     const convId = activeConv.id;
     const msgId = createSafeId('msg');
+    const currentReply = replyingTo;
+    const replyPayload = currentReply
+      ? {
+          id: currentReply.id,
+          senderName:
+            currentReply.senderUid === currentUid
+              ? 'You'
+              : currentReply.senderName ||
+                (currentUid === activeConv.buyerUid ? activeConv.storeName : activeConv.buyerName),
+          text: currentReply.text.slice(0, 240),
+        }
+      : undefined;
+
     const pendingMsg: ChatMessage = {
       id: msgId,
       senderUid: currentUid,
       senderName: profile.displayName || 'User',
       text,
+      ...(replyPayload
+        ? {
+            replyToId: replyPayload.id,
+            replyToSenderName: replyPayload.senderName,
+            replyToText: replyPayload.text,
+          }
+        : {}),
       createdAt: new Date().toISOString(),
     };
 
     setSendError(null);
     setDraft('');
+    setReplyingTo(null);
     setSending(true);
 
     if (firebaseUser && !isDemoMode) {
@@ -236,7 +468,10 @@ export const MessagesPage: React.FC = () => {
     }
 
     try {
-      const ok = await sendMessage(convId, text, { messageId: msgId });
+      const ok = await sendMessage(convId, text, {
+        messageId: msgId,
+        replyTo: replyPayload,
+      });
       if (ok) {
         if (!firebaseUser || isDemoMode) {
           setLocalDemoMessages((prev) => ({
@@ -250,6 +485,7 @@ export const MessagesPage: React.FC = () => {
           [convId]: (prev[convId] || []).filter((m) => m.id !== msgId),
         }));
         setDraft((prevDraft) => (prevDraft.trim() ? prevDraft : text));
+        if (currentReply) setReplyingTo(currentReply);
         setSendError('Could not send your message. Please check your connection and try again.');
       }
     } finally {
@@ -386,7 +622,7 @@ export const MessagesPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#F5F7FA]/60">
+              <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-3 bg-[#F5F7FA]/60">
                 {messagesError && (
                   <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
                     {messagesError}
@@ -405,20 +641,218 @@ export const MessagesPage: React.FC = () => {
                   renderedMessages.map((m) => {
                     const mine = m.senderUid === currentUid;
                     const isPending = pendingIds.has(m.id) && !messages.some((fm) => fm.id === m.id);
+                    const isEditing = editingMsgId === m.id;
+                    const isConfirmingDelete = confirmDeleteId === m.id;
+                    const isDeleting = deletingMsgId === m.id;
+                    const isHighlighted = highlightedMsgId === m.id;
+                    const activeOffset = swipeState?.id === m.id ? swipeState.offset : 0;
+                    const swipeReady = Math.abs(activeOffset) >= SWIPE_REPLY_THRESHOLD;
+
                     return (
-                      <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
+                      <div
+                        key={m.id}
+                        ref={(el) => {
+                          messageRowRefs.current[m.id] = el;
+                        }}
+                        onTouchStart={(e) => handleTouchStart(m, mine, isPending, e)}
+                        onTouchMove={handleTouchMove}
+                        onTouchEnd={() => handleTouchEnd(m)}
+                        onTouchCancel={() => {
+                          swipeSessionRef.current = null;
+                          setSwipeState(null);
+                        }}
+                        className={`group relative flex items-end gap-1.5 touch-pan-y ${
+                          mine ? 'justify-end' : 'justify-start'
+                        }`}
+                      >
+                        {activeOffset > 6 && (
+                          <div
+                            aria-hidden="true"
+                            className={`self-center w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                              swipeReady
+                                ? 'bg-[#2457D6] text-white'
+                                : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <Reply className="w-3.5 h-3.5" />
+                          </div>
+                        )}
+
                         <div
-                          className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                          style={
+                            activeOffset !== 0
+                              ? { transform: `translateX(${activeOffset}px)` }
+                              : undefined
+                          }
+                          className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed transition-transform duration-75 ${
                             mine
                               ? 'bg-[#2457D6] text-white rounded-br-md'
                               : 'bg-white border border-slate-200 text-[#172C35] rounded-bl-md'
-                          } ${isPending ? 'opacity-80' : ''}`}
+                          } ${isPending || isDeleting ? 'opacity-70' : ''} ${
+                            isHighlighted ? 'ring-2 ring-[#F5A623] ring-offset-1' : ''
+                          }`}
                         >
-                          <p className="whitespace-pre-wrap break-words">{m.text}</p>
-                          <p className={`mt-1 text-[10px] ${mine ? 'text-white/75' : 'text-slate-400'}`}>
-                            {isPending ? 'Sending...' : formatRelativeTime(m.createdAt)}
-                          </p>
+                          {m.replyToText && (
+                            <button
+                              type="button"
+                              onClick={() => scrollToMessage(m.replyToId)}
+                              className={`w-full text-left mb-2 px-2.5 py-1.5 rounded-lg border-l-2 text-xs transition-colors ${
+                                mine
+                                  ? 'bg-white/15 border-[#F5A623] text-white/95 hover:bg-white/20'
+                                  : 'bg-slate-50 border-[#2457D6] text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              <p className={`text-[11px] font-bold truncate ${mine ? 'text-white' : 'text-[#2457D6]'}`}>
+                                {m.replyToSenderName || 'Reply'}
+                              </p>
+                              <p className="line-clamp-2 break-words opacity-90">{m.replyToText}</p>
+                            </button>
+                          )}
+
+                          {isEditing ? (
+                            <div className="space-y-2 min-w-[210px] sm:min-w-[260px]">
+                              <textarea
+                                value={editingText}
+                                onChange={(e) => setEditingText(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    void handleSaveEdit(m);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingMsgId(null);
+                                    setEditingText('');
+                                  }
+                                }}
+                                maxLength={1000}
+                                rows={2}
+                                autoFocus
+                                aria-label="Edit message text"
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-[#172C35] focus:border-[#2457D6] focus:outline-none resize-y"
+                              />
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingEdit}
+                                  onClick={() => {
+                                    setEditingMsgId(null);
+                                    setEditingText('');
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                                    mine
+                                      ? 'bg-white/15 text-white hover:bg-white/25'
+                                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingEdit || !editingText.trim()}
+                                  onClick={() => void handleSaveEdit(m)}
+                                  className="px-2.5 py-1 rounded-lg text-xs font-bold bg-[#F5A623] text-[#172C35] hover:bg-[#E09515] disabled:opacity-50 inline-flex items-center gap-1"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  {savingEdit ? 'Saving…' : 'Save'}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                          )}
+
+                          <div
+                            className={`mt-1.5 flex items-center justify-between gap-3 text-[10px] ${
+                              mine ? 'text-white/75' : 'text-slate-400'
+                            }`}
+                          >
+                            <span>
+                              {isPending
+                                ? 'Sending...'
+                                : `${formatRelativeTime(m.createdAt)}${m.editedAt ? ' · edited' : ''}`}
+                            </span>
+
+                            {!isPending && !isEditing && (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => startReply(m)}
+                                  title="Reply to message"
+                                  aria-label="Reply to message"
+                                  className={`p-1 rounded-md transition-colors ${
+                                    mine
+                                      ? 'text-white/80 hover:text-white hover:bg-white/15'
+                                      : 'text-slate-400 hover:text-[#2457D6] hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <Reply className="w-3.5 h-3.5" />
+                                </button>
+
+                                {mine && !isConfirmingDelete && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleBeginEdit(m)}
+                                      title="Edit message"
+                                      aria-label="Edit message"
+                                      className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 transition-colors"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConfirmDeleteId(m.id);
+                                        setEditingMsgId(null);
+                                      }}
+                                      title="Delete message"
+                                      aria-label="Delete message"
+                                      className="p-1 rounded-md text-white/80 hover:text-rose-200 hover:bg-white/15 transition-colors"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {mine && isConfirmingDelete && (
+                            <div className="mt-2 pt-2 border-t border-white/20 flex items-center justify-between gap-2 text-xs">
+                              <span className="text-white/90 font-medium">Delete message?</span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2 py-1 rounded-lg bg-white/15 text-white hover:bg-white/25 font-semibold"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  onClick={() => void handleConfirmDelete(m)}
+                                  className="px-2 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 font-bold disabled:opacity-60"
+                                >
+                                  {isDeleting ? 'Deleting…' : 'Delete'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
+
+                        {activeOffset < -6 && (
+                          <div
+                            aria-hidden="true"
+                            className={`self-center w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                              swipeReady
+                                ? 'bg-[#2457D6] text-white'
+                                : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <Reply className="w-3.5 h-3.5" />
+                          </div>
+                        )}
                       </div>
                     );
                   })
@@ -426,26 +860,58 @@ export const MessagesPage: React.FC = () => {
                 <div ref={bottomRef} />
               </div>
 
-              <form onSubmit={handleSend} className="p-3 border-t border-slate-200 bg-white flex items-center gap-2">
-                <input
-                  value={draft}
-                  onChange={(e) => {
-                    setDraft(e.target.value);
-                    if (sendError) setSendError(null);
-                  }}
-                  placeholder="Write a message..."
-                  maxLength={1000}
-                  className="flex-1 min-h-[44px] px-4 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!draft.trim() || sending}
-                  aria-label="Send message"
-                  className="w-11 h-11 rounded-xl bg-[#2457D6] text-white flex items-center justify-center hover:bg-[#1B46B3] disabled:opacity-50 shrink-0"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
-              </form>
+              <div className="border-t border-slate-200 bg-white">
+                {replyingTo && (
+                  <div className="px-3.5 pt-2.5 pb-1 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 rounded-xl bg-slate-50 border-l-4 border-[#2457D6] px-3 py-1.5">
+                      <p className="text-[11px] font-bold text-[#2457D6] truncate">
+                        Replying to{' '}
+                        {replyingTo.senderUid === currentUid
+                          ? 'yourself'
+                          : replyingTo.senderName ||
+                            (currentUid === activeConv.buyerUid
+                              ? activeConv.storeName
+                              : activeConv.buyerName)}
+                      </p>
+                      <p className="text-xs text-slate-600 truncate">{replyingTo.text}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReplyingTo(null)}
+                      aria-label="Cancel reply"
+                      className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                <form onSubmit={handleSend} className="p-3 flex items-center gap-2">
+                  <input
+                    ref={inputRef}
+                    value={draft}
+                    onChange={(e) => {
+                      setDraft(e.target.value);
+                      if (sendError) setSendError(null);
+                    }}
+                    placeholder={
+                      replyingTo
+                        ? 'Write your reply...'
+                        : 'Write a message... (swipe a message to reply)'
+                    }
+                    maxLength={1000}
+                    className="flex-1 min-h-[44px] px-4 rounded-xl border border-slate-200 text-sm focus:border-[#2457D6] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!draft.trim() || sending}
+                    aria-label="Send message"
+                    className="w-11 h-11 rounded-xl bg-[#2457D6] text-white flex items-center justify-center hover:bg-[#1B46B3] disabled:opacity-50 shrink-0"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
             </>
           )}
         </div>

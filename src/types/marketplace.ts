@@ -368,6 +368,11 @@ export interface ChatMessage {
   senderUid: string;
   senderName: string;
   text: string;
+  replyToId?: string;
+  replyToSenderName?: string;
+  replyToText?: string;
+  editedAt?: string;
+  updatedAt?: string;
   createdAt: string;
 }
 
