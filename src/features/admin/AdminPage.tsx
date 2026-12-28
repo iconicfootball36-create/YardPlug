@@ -4,7 +4,9 @@ import {
   AlertCircle,
   BadgeCheck,
   Ban,
+  Building2,
   CheckCircle2,
+  CreditCard,
   ExternalLink,
   Eye,
   FileText,
@@ -16,6 +18,8 @@ import {
   Search,
   SearchCheck,
   ShieldCheck,
+  Sparkles,
+  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -23,6 +27,11 @@ import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestor
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
+import {
+  getEffectivePromotionStatus,
+  getPromotionDaysRemaining,
+  getPromotionPlanById,
+} from '../../constants/promotionPlans';
 import { db } from '../../lib/firebase';
 import { verifyFlutterwavePayment, type FlutterwaveVerifyResult } from '../../services/payments';
 import { formatFileSize, getProtectedEvidenceUrl } from '../../services/vendorEvidence';
@@ -72,6 +81,7 @@ export const AdminPage: React.FC = () => {
     checkoutWaitlist,
     resolveReport,
     updatePromotionStatus,
+    deletePromotion,
     createNotificationCampaign,
     cancelNotificationCampaign,
     previewNotificationCampaign,
@@ -90,6 +100,7 @@ export const AdminPage: React.FC = () => {
   const [blueTickAdminNote, setBlueTickAdminNote] = useState('');
   const [flwChecks, setFlwChecks] = useState<Record<string, FlutterwaveVerifyResult>>({});
   const [checkingFlwId, setCheckingFlwId] = useState<string | null>(null);
+  const [confirmDeletePromoId, setConfirmDeletePromoId] = useState<string | null>(null);
   const [pkgName, setPkgName] = useState('');
   const [pkgDesc, setPkgDesc] = useState('');
   const [pkgPriceNaira, setPkgPriceNaira] = useState('2500');
@@ -828,57 +839,304 @@ export const AdminPage: React.FC = () => {
             {promotions.length === 0 ? (
               <p className="p-6 text-sm text-slate-500">No YardPlug Promote requests yet.</p>
             ) : (
-              promotions.map((promo) => (
-                <div key={promo.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <p className="text-sm font-bold text-[#172C35]">{promo.listingTitle}</p>
-                    <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
-                      {promo.storeName} · {formatNaira(promo.budgetKobo)} · {promo.durationDays} days · Status: {promo.status}
-                    </p>
-                    {promo.rejectionReason && (
-                      <p className="text-xs text-red-700 mt-0.5">Note: {promo.rejectionReason}</p>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2 shrink-0">
-                    {promo.status === 'pending' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void updatePromotionStatus(promo.id, 'approved')}
-                          className="min-h-[36px] px-3.5 rounded-xl bg-[#2457D6] text-white text-xs font-semibold"
-                        >
-                          Approve
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void updatePromotionStatus(promo.id, 'rejected', rejectNote.trim() || 'Did not meet campaign guidelines')}
-                          className="min-h-[36px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-red-700"
-                        >
-                          Reject
-                        </button>
-                      </>
-                    )}
-                    {promo.status === 'approved' && (
-                      <button
-                        type="button"
-                        onClick={() => void updatePromotionStatus(promo.id, 'active')}
-                        className="min-h-[36px] px-3.5 rounded-xl bg-[#B8E34A] text-[#172C35] text-xs font-semibold"
-                      >
-                        Mark active
-                      </button>
-                    )}
-                    {promo.status === 'active' && (
-                      <button
-                        type="button"
-                        onClick={() => void updatePromotionStatus(promo.id, 'ended')}
-                        className="min-h-[36px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700"
-                      >
-                        End campaign
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))
+              [...promotions]
+                .sort((a, b) => {
+                  const sa = getEffectivePromotionStatus(a);
+                  const sb = getEffectivePromotionStatus(b);
+                  const rank = (s: string) =>
+                    s === 'pending' || s === 'approved' ? 0 : s === 'active' ? 1 : 2;
+                  const diff = rank(sa) - rank(sb);
+                  if (diff !== 0) return diff;
+                  return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+                })
+                .map((promo) => {
+                  const effectiveStatus = getEffectivePromotionStatus(promo);
+                  const daysLeft = getPromotionDaysRemaining(promo.expiresAt);
+                  const plan = promo.planId ? getPromotionPlanById(promo.planId) : undefined;
+                  const flwResult = flwChecks[promo.id];
+                  const canCheckFlw = Boolean(
+                    promo.paymentReference &&
+                      (promo.paymentMethod === 'flutterwave' ||
+                        promo.paymentReference.startsWith('YP-PR-'))
+                  );
+
+                  const statusPillClass =
+                    effectiveStatus === 'active'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : effectiveStatus === 'pending' || effectiveStatus === 'approved'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : effectiveStatus === 'rejected'
+                      ? 'border-rose-200 bg-rose-50 text-rose-800'
+                      : 'border-slate-200 bg-slate-100 text-slate-700';
+
+                  const statusLabel =
+                    effectiveStatus === 'active'
+                      ? 'Live'
+                      : effectiveStatus === 'pending' || effectiveStatus === 'approved'
+                      ? 'Pending review'
+                      : effectiveStatus === 'rejected'
+                      ? 'Rejected'
+                      : 'Ended';
+
+                  return (
+                    <div key={promo.id} className="p-5 flex flex-col xl:flex-row xl:items-start justify-between gap-4">
+                      <div className="space-y-2 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-bold text-[#172C35]">{promo.listingTitle}</p>
+                          <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${statusPillClass}`}>
+                            {statusLabel}
+                          </span>
+                          {plan && (
+                            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full border border-[#2457D6]/20 bg-[#2457D6]/5 text-[#2457D6]">
+                              {plan.name}
+                            </span>
+                          )}
+                          {(promo.renewalCount ?? 0) > 0 && (
+                            <span className="text-[11px] font-medium text-slate-600 tabular-nums">
+                              Renewed {promo.renewalCount}×
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="text-xs text-slate-600 tabular-nums">
+                          {promo.storeName} · <strong className="text-[#172C35]">{formatNaira(promo.budgetKobo)}</strong> ·{' '}
+                          {promo.durationDays} days
+                          {effectiveStatus === 'active' && promo.expiresAt
+                            ? ` · ${daysLeft} day${daysLeft === 1 ? '' : 's'} left (ends ${formatDateUTC(promo.expiresAt)})`
+                            : ''}
+                          {effectiveStatus === 'ended' && promo.expiresAt
+                            ? ` · Ended ${formatDateUTC(promo.expiresAt)}`
+                            : ''}
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                          <span className="inline-flex items-center gap-1 font-medium text-[#172C35]">
+                            {promo.paymentMethod === 'bank_transfer' ? (
+                              <Building2 className="w-3.5 h-3.5 text-slate-500" />
+                            ) : (
+                              <CreditCard className="w-3.5 h-3.5 text-[#2457D6]" />
+                            )}
+                            {promo.paymentMethod === 'bank_transfer' ? 'Bank Transfer' : 'Flutterwave / Card'}
+                          </span>
+                          <span>
+                            Payment:{' '}
+                            <strong
+                              className={
+                                promo.paymentStatus === 'verified' ? 'text-emerald-700' : 'text-amber-700'
+                              }
+                            >
+                              {promo.paymentStatus === 'verified' ? 'Verified' : 'Pending confirmation'}
+                            </strong>
+                          </span>
+                          {promo.paymentReference && (
+                            <span>
+                              Ref: <strong className="font-mono text-[#172C35]">{promo.paymentReference}</strong>
+                            </span>
+                          )}
+                          {promo.payerName && (
+                            <span>
+                              Payer: <strong>{promo.payerName}</strong>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5 max-w-xl">
+                          <div className="rounded-xl bg-slate-50 border border-slate-200/70 px-3 py-1.5">
+                            <p className="text-[10px] font-medium text-slate-500">Ad views</p>
+                            <p className="text-xs font-bold text-[#172C35] tabular-nums">
+                              {(promo.impressionsCount ?? 0).toLocaleString()}
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 border border-slate-200/70 px-3 py-1.5">
+                            <p className="text-[10px] font-medium text-slate-500">Product opens</p>
+                            <p className="text-xs font-bold text-[#172C35] tabular-nums">
+                              {(promo.productViewsCount ?? 0).toLocaleString()}
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 border border-slate-200/70 px-3 py-1.5">
+                            <p className="text-[10px] font-medium text-slate-500">Sales made</p>
+                            <p className="text-xs font-bold text-[#172C35] tabular-nums">
+                              {(promo.salesCount ?? 0).toLocaleString()}
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 border border-slate-200/70 px-3 py-1.5">
+                            <p className="text-[10px] font-medium text-slate-500">Sales revenue</p>
+                            <p className="text-xs font-bold text-[#172C35] tabular-nums">
+                              {formatNaira(promo.salesRevenueKobo ?? 0)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] text-slate-500">
+                          Submitted {formatDateUTC(promo.createdAt)}
+                          {promo.startsAt ? ` · Live from ${formatDateUTC(promo.startsAt)}` : ''}
+                          {promo.expiresAt ? ` until ${formatDateUTC(promo.expiresAt)}` : ''}
+                        </p>
+
+                        {promo.rejectionReason && (
+                          <p className="text-xs text-rose-700">Note: {promo.rejectionReason}</p>
+                        )}
+
+                        {promo.proofImageUrl && (
+                          <div className="pt-1">
+                            <p className="text-[10px] font-semibold text-slate-500 mb-1">Payment Receipt</p>
+                            <img
+                              src={promo.proofImageUrl}
+                              alt={`Payment receipt for ${promo.listingTitle}`}
+                              className="h-24 w-auto rounded-xl border border-slate-200 object-cover"
+                            />
+                          </div>
+                        )}
+
+                        {flwResult && (
+                          <p
+                            className={`text-xs rounded-lg px-2.5 py-1.5 border inline-flex items-center gap-1.5 ${
+                              flwResult.verified
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                : flwResult.configured === false
+                                ? 'border-amber-200 bg-amber-50 text-amber-900'
+                                : 'border-rose-200 bg-rose-50 text-rose-800'
+                            }`}
+                          >
+                            {flwResult.verified ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {flwResult.message}
+                              {flwResult.verified && flwResult.amountNgn
+                                ? ` · ₦${flwResult.amountNgn.toLocaleString()}`
+                                : ''}
+                              {flwResult.verified && flwResult.payerName
+                                ? ` · ${flwResult.payerName}`
+                                : ''}
+                              {flwResult.verified && flwResult.transactionId
+                                ? ` (Tx ID: ${flwResult.transactionId})`
+                                : ''}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 shrink-0 items-center">
+                        {(effectiveStatus === 'pending' || effectiveStatus === 'approved') && canCheckFlw && (
+                          <button
+                            type="button"
+                            disabled={checkingFlwId === promo.id || busyAction !== null}
+                            onClick={async () => {
+                              if (!promo.paymentReference) return;
+                              setCheckingFlwId(promo.id);
+                              try {
+                                const result = await verifyFlutterwavePayment({
+                                  txRef: promo.paymentReference,
+                                  storeId: promo.storeId,
+                                  purpose: 'product_promotion',
+                                  planId: promo.planId,
+                                  productId: promo.productId,
+                                });
+                                setFlwChecks((prev) => ({ ...prev, [promo.id]: result }));
+                              } finally {
+                                setCheckingFlwId(null);
+                              }
+                            }}
+                            className="min-h-[38px] px-3.5 rounded-xl border border-[#2457D6]/30 bg-[#2457D6]/5 text-[#2457D6] text-xs font-semibold hover:bg-[#2457D6]/10 disabled:opacity-60 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                          >
+                            <SearchCheck className="w-4 h-4" />
+                            {checkingFlwId === promo.id ? 'Checking…' : 'Check Flutterwave'}
+                          </button>
+                        )}
+
+                        {(effectiveStatus === 'pending' || effectiveStatus === 'approved') && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() =>
+                                void runDecision(`promo_live_${promo.id}`, async () => {
+                                  await updatePromotionStatus(promo.id, 'active');
+                                })
+                              }
+                              className="min-h-[38px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-semibold hover:bg-[#1E48B3] disabled:opacity-60 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              {busyAction === `promo_live_${promo.id}` ? 'Going live…' : 'Approve & Go Live'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() =>
+                                void runDecision(`promo_reject_${promo.id}`, async () => {
+                                  await updatePromotionStatus(
+                                    promo.id,
+                                    'rejected',
+                                    rejectNote.trim() || 'Did not meet campaign guidelines'
+                                  );
+                                  setRejectNote('');
+                                })
+                              }
+                              className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60 whitespace-nowrap shrink-0"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        )}
+
+                        {effectiveStatus === 'active' && (
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() =>
+                              void runDecision(`promo_end_${promo.id}`, async () => {
+                                await updatePromotionStatus(promo.id, 'ended');
+                              })
+                            }
+                            className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0"
+                          >
+                            {busyAction === `promo_end_${promo.id}` ? 'Ending…' : 'End live ad'}
+                          </button>
+                        )}
+
+                        {(effectiveStatus === 'ended' || effectiveStatus === 'rejected') && (
+                          confirmDeletePromoId === promo.id ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() =>
+                                  void runDecision(`promo_delete_${promo.id}`, async () => {
+                                    await deletePromotion(promo.id);
+                                    setConfirmDeletePromoId(null);
+                                  })
+                                }
+                                className="min-h-[36px] px-3 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                              >
+                                Confirm delete
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => setConfirmDeletePromoId(null)}
+                                className="min-h-[36px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePromoId(promo.id)}
+                              className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
             )}
           </div>
         </div>

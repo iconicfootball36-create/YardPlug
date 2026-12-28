@@ -141,6 +141,8 @@ export interface Product {
   reviewCount: number;
   status: ListingStatus;
   isSponsored?: boolean;
+  promotedUntil?: string;
+  activePromotionId?: string;
   visualVariant?: 'apparel' | 'leather' | 'food' | 'audio' | 'groceries' | 'books' | 'home' | 'beauty';
   createdAt: string;
   updatedAt: string;
@@ -383,17 +385,40 @@ export interface UserPresence {
 }
 
 export type PromotionStatus = 'pending' | 'approved' | 'rejected' | 'active' | 'ended';
+export type PromotionPlanId = 'promo_3d' | 'promo_7d' | 'promo_14d' | 'promo_30d';
+export type PromotionPaymentMethod = 'flutterwave' | 'bank_transfer';
+export type PromotionPaymentStatus = 'pending_verification' | 'paid' | 'verified' | 'failed';
 
 export interface Promotion {
   id: string;
   storeId: string;
   vendorUid: string;
   storeName: string;
+  productId?: string;
+  listingType?: 'product' | 'service';
   listingTitle: string;
+  planId?: PromotionPlanId;
   budgetKobo: number;
   durationDays: number;
+  paymentMethod?: PromotionPaymentMethod;
+  paymentStatus?: PromotionPaymentStatus;
+  paymentReference?: string;
+  flwTransactionId?: string;
+  payerName?: string;
+  proofImageUrl?: string;
   status: PromotionStatus;
+  startsAt?: string;
+  expiresAt?: string;
+  endedAt?: string;
+  approvedAt?: string;
+  approvedBy?: string;
   rejectionReason?: string;
+  impressionsCount?: number;
+  productViewsCount?: number;
+  salesCount?: number;
+  salesRevenueKobo?: number;
+  renewalCount?: number;
+  lastRenewedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

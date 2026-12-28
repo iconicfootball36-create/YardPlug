@@ -11,6 +11,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const BLUE_TICK_FEE_NGN = 1000;
 const BLUE_TICK_FEE_KOBO = BLUE_TICK_FEE_NGN * 100;
+const PROMOTION_PLANS_SERVER: Record<
+  string,
+  { id: string; name: string; feeNgn: number; feeKobo: number; durationDays: number }
+> = {
+  promo_3d: { id: 'promo_3d', name: 'Starter Boost', feeNgn: 500, feeKobo: 50000, durationDays: 3 },
+  promo_7d: { id: 'promo_7d', name: 'Weekly Spotlight', feeNgn: 1000, feeKobo: 100000, durationDays: 7 },
+  promo_14d: { id: 'promo_14d', name: 'Campus Push', feeNgn: 2000, feeKobo: 200000, durationDays: 14 },
+  promo_30d: { id: 'promo_30d', name: 'Monthly Showcase', feeNgn: 4000, feeKobo: 400000, durationDays: 30 },
+};
 const FLW_API_BASE = 'https://api.flutterwave.com/v3';
 
 function getFlutterwaveSecretKey(): string {
@@ -47,7 +56,7 @@ function isValidTransactionId(raw: string): boolean {
   return /^\d{1,32}$/.test(raw);
 }
 
-function buildSafeRedirectUrl(req: Request, candidate: unknown): string {
+function buildSafeRedirectUrl(req: Request, candidate: unknown, defaultPath = '/sell?tab=bluetick'): string {
   const fallbackOrigin = (() => {
     const appUrl = (process.env.APP_URL || '').trim();
     if (appUrl && !appUrl.startsWith('MY_')) {
@@ -63,7 +72,7 @@ function buildSafeRedirectUrl(req: Request, candidate: unknown): string {
     return `${proto}://${host}`;
   })();
 
-  const defaultRedirect = `${fallbackOrigin}/sell?tab=bluetick`;
+  const defaultRedirect = `${fallbackOrigin}${defaultPath}`;
 
   if (typeof candidate !== 'string' || !candidate.trim()) {
     return defaultRedirect;
@@ -114,11 +123,19 @@ async function createApp() {
       feeNgn: BLUE_TICK_FEE_NGN,
       feeKobo: BLUE_TICK_FEE_KOBO,
       currency: 'NGN',
+      promotionPlans: Object.values(PROMOTION_PLANS_SERVER),
     });
   });
 
   app.post('/api/payments/flutterwave/initiate', async (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+
+    const purposeRaw = typeof body.purpose === 'string' ? body.purpose.trim() : 'blue_tick_verification';
+    const isPromotion = purposeRaw === 'product_promotion';
+    if (purposeRaw !== 'blue_tick_verification' && purposeRaw !== 'product_promotion') {
+      res.status(400).json({ error: 'Unsupported payment purpose.' });
+      return;
+    }
 
     const storeIdRaw = typeof body.storeId === 'string' ? body.storeId.trim() : '';
     const storeNameRaw = typeof body.storeName === 'string' ? body.storeName.trim() : '';
@@ -139,7 +156,34 @@ async function createApp() {
       return;
     }
 
-    const txRef = `YP-BT-${sanitizeIdPart(storeIdRaw)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    let feeNgn = BLUE_TICK_FEE_NGN;
+    let feeKobo = BLUE_TICK_FEE_KOBO;
+    let selectedPlan: { id: string; name: string; feeNgn: number; feeKobo: number; durationDays: number } | undefined;
+    let productIdRaw = '';
+    let productTitleRaw = '';
+
+    if (isPromotion) {
+      const planIdRaw = typeof body.planId === 'string' ? body.planId.trim() : '';
+      selectedPlan = PROMOTION_PLANS_SERVER[planIdRaw];
+      if (!selectedPlan) {
+        res.status(400).json({ error: 'Select a valid promotion plan (minimum ₦500 for 3 days).' });
+        return;
+      }
+      productIdRaw = typeof body.productId === 'string' ? body.productId.trim() : '';
+      productTitleRaw = typeof body.productTitle === 'string' ? body.productTitle.trim() : '';
+      if (!productIdRaw || productIdRaw.length > 100 || !/^[a-zA-Z0-9_-]+$/.test(productIdRaw)) {
+        res.status(400).json({ error: 'A valid productId is required to promote a product.' });
+        return;
+      }
+      if (!productTitleRaw || productTitleRaw.length < 2 || productTitleRaw.length > 120) {
+        res.status(400).json({ error: 'A valid productTitle is required.' });
+        return;
+      }
+      feeNgn = selectedPlan.feeNgn;
+      feeKobo = selectedPlan.feeKobo;
+    }
+
+    const txRef = `${isPromotion ? 'YP-PR' : 'YP-BT'}-${sanitizeIdPart(storeIdRaw)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     const secretKey = getFlutterwaveSecretKey();
 
     if (!secretKey) {
@@ -147,7 +191,10 @@ async function createApp() {
         configured: false,
         provider: 'flutterwave',
         reference: txRef,
-        feeNgn: BLUE_TICK_FEE_NGN,
+        feeNgn,
+        feeKobo,
+        planId: selectedPlan?.id,
+        durationDays: selectedPlan?.durationDays,
         currency: 'NGN',
         message:
           'Flutterwave live payments are not configured yet. Add FLUTTERWAVE_SECRET_KEY in Settings -> Secrets to enable real checkout.',
@@ -165,7 +212,11 @@ async function createApp() {
       return;
     }
 
-    const redirectUrl = buildSafeRedirectUrl(req, body.redirectUrl);
+    const redirectUrl = buildSafeRedirectUrl(
+      req,
+      body.redirectUrl,
+      isPromotion ? '/sell?tab=promote' : '/sell?tab=bluetick'
+    );
     const safeName = (customerNameRaw || storeNameRaw).slice(0, 100);
     const safePhone = customerPhoneRaw.replace(/[^\d+]/g, '').slice(0, 20);
 
@@ -178,8 +229,8 @@ async function createApp() {
         },
         body: JSON.stringify({
           tx_ref: txRef,
-          // Server-authoritative Blue Tick review fee — never read from client body.
-          amount: BLUE_TICK_FEE_NGN,
+          // Server-authoritative fee derived from catalog/plan — never read from client body.
+          amount: feeNgn,
           currency: 'NGN',
           redirect_url: redirectUrl,
           customer: {
@@ -187,15 +238,31 @@ async function createApp() {
             name: safeName,
             ...(safePhone ? { phonenumber: safePhone } : {}),
           },
-          customizations: {
-            title: 'YardPlug Verified',
-            description: `Blue Tick verification review fee (₦${BLUE_TICK_FEE_NGN.toLocaleString('en-NG')}) for ${storeNameRaw}`,
-          },
-          meta: {
-            purpose: 'blue_tick_verification',
-            storeId: storeIdRaw,
-            storeName: storeNameRaw,
-          },
+          customizations: isPromotion && selectedPlan
+            ? {
+                title: 'YardPlug Promote',
+                description: `${selectedPlan.name} (${selectedPlan.durationDays} days · ₦${feeNgn.toLocaleString('en-NG')}) for ${productTitleRaw}`,
+              }
+            : {
+                title: 'YardPlug Verified',
+                description: `Blue Tick verification review fee (₦${BLUE_TICK_FEE_NGN.toLocaleString('en-NG')}) for ${storeNameRaw}`,
+              },
+          meta: isPromotion && selectedPlan
+            ? {
+                purpose: 'product_promotion',
+                planId: selectedPlan.id,
+                durationDays: String(selectedPlan.durationDays),
+                expectedAmountNgn: String(selectedPlan.feeNgn),
+                storeId: storeIdRaw,
+                storeName: storeNameRaw,
+                productId: productIdRaw,
+                productTitle: productTitleRaw,
+              }
+            : {
+                purpose: 'blue_tick_verification',
+                storeId: storeIdRaw,
+                storeName: storeNameRaw,
+              },
         }),
       });
 
@@ -235,7 +302,10 @@ async function createApp() {
         provider: 'flutterwave',
         reference: txRef,
         paymentUrl: flwJson.data.link,
-        feeNgn: BLUE_TICK_FEE_NGN,
+        feeNgn,
+        feeKobo,
+        planId: selectedPlan?.id,
+        durationDays: selectedPlan?.durationDays,
         currency: 'NGN',
         message: 'Flutterwave checkout link created.',
       });
@@ -264,6 +334,9 @@ async function createApp() {
     const transactionId = typeof req.query.transaction_id === 'string' ? req.query.transaction_id.trim() : '';
     const txRef = typeof req.query.tx_ref === 'string' ? req.query.tx_ref.trim() : '';
     const storeId = typeof req.query.store_id === 'string' ? req.query.store_id.trim() : '';
+    const requestedPurpose = typeof req.query.purpose === 'string' ? req.query.purpose.trim() : '';
+    const requestedPlanId = typeof req.query.plan_id === 'string' ? req.query.plan_id.trim() : '';
+    const requestedProductId = typeof req.query.product_id === 'string' ? req.query.product_id.trim() : '';
 
     if (!transactionId && !txRef) {
       res.status(400).json({ error: 'Provide either transaction_id or tx_ref to verify payment.' });
@@ -302,7 +375,13 @@ async function createApp() {
           amount?: number;
           currency?: string;
           customer?: { name?: string; email?: string };
-          meta?: { storeId?: string; purpose?: string };
+          meta?: {
+            storeId?: string;
+            purpose?: string;
+            planId?: string;
+            productId?: string;
+            durationDays?: string | number;
+          };
         };
       } | null;
 
@@ -339,17 +418,46 @@ async function createApp() {
       const currency = String(tx.currency || '').toUpperCase();
       const txStatus = String(tx.status || '').toLowerCase();
       const returnedTxRef = String(tx.tx_ref || '');
+      const txPurpose =
+        tx.meta?.purpose ||
+        (returnedTxRef.startsWith('YP-PR-') ? 'product_promotion' : 'blue_tick_verification');
+      const resolvedPurpose = requestedPurpose || txPurpose;
+      const isPromoTx = resolvedPurpose === 'product_promotion';
+      const metaPlanId = tx.meta?.planId ? String(tx.meta.planId) : '';
+      const activePlanId = requestedPlanId || metaPlanId;
+      const resolvedPlan = activePlanId ? PROMOTION_PLANS_SERVER[activePlanId] : undefined;
+      const requiredAmountNgn = isPromoTx
+        ? resolvedPlan?.feeNgn ?? 500
+        : BLUE_TICK_FEE_NGN;
+
       const refMatches = !txRef || returnedTxRef === txRef;
       const storeMatches = !storeId || !tx.meta?.storeId || String(tx.meta.storeId) === storeId;
-      const amountValid = currency === 'NGN' && amountNgn >= BLUE_TICK_FEE_NGN;
-      const verified = txStatus === 'successful' && refMatches && storeMatches && amountValid;
+      const purposeMatches = !requestedPurpose || txPurpose === requestedPurpose;
+      const planMatches = !requestedPlanId || !metaPlanId || metaPlanId === requestedPlanId;
+      const productMatches =
+        !requestedProductId || !tx.meta?.productId || String(tx.meta.productId) === requestedProductId;
+      const amountValid = currency === 'NGN' && amountNgn >= requiredAmountNgn;
+      const verified =
+        txStatus === 'successful' &&
+        refMatches &&
+        storeMatches &&
+        purposeMatches &&
+        planMatches &&
+        productMatches &&
+        amountValid;
 
       let message = 'Payment verified with Flutterwave.';
       if (!verified) {
         if (txStatus !== 'successful') {
           message = `Flutterwave reports this payment is currently "${txStatus || 'pending'}".`;
+        } else if (!purposeMatches) {
+          message = 'This transaction was created for a different payment type.';
+        } else if (!planMatches) {
+          message = 'This transaction was paid for a different promotion plan.';
+        } else if (!productMatches) {
+          message = 'This transaction belongs to a different product listing.';
         } else if (!amountValid) {
-          message = `Payment amount (${currency} ${amountNgn}) does not meet the required ₦${BLUE_TICK_FEE_NGN.toLocaleString('en-NG')} fee.`;
+          message = `Payment amount (${currency} ${amountNgn}) does not meet the required ₦${requiredAmountNgn.toLocaleString('en-NG')} fee.`;
         } else if (!refMatches) {
           message = 'Transaction reference does not match your checkout session.';
         } else if (!storeMatches) {
@@ -361,6 +469,10 @@ async function createApp() {
         configured: true,
         verified,
         status: txStatus || 'unknown',
+        purpose: txPurpose,
+        planId: metaPlanId || resolvedPlan?.id,
+        productId: tx.meta?.productId ? String(tx.meta.productId) : undefined,
+        durationDays: resolvedPlan?.durationDays ?? (tx.meta?.durationDays ? Number(tx.meta.durationDays) : undefined),
         reference: returnedTxRef,
         flwRef: tx.flw_ref ? String(tx.flw_ref) : undefined,
         transactionId: tx.id !== undefined ? String(tx.id) : undefined,

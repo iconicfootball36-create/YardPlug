@@ -761,12 +761,13 @@ exports.onPromotionWritten = (0, firestore_2.onDocumentWritten)({ document: 'pro
             category: 'promotions',
             title: 'Promotion submitted for review',
             body: `Your YardPlug Promote request for "${after.listingTitle}" is pending approval.`,
-            actionUrl: '/sell',
+            actionUrl: '/sell?tab=promote',
             sourceEventId: `promo_submitted_${promoId}`,
         });
         return;
     }
     if (before.status !== after.status) {
+        const renewalSuffix = Number(after.renewalCount || 0) > 0 ? `_r${Number(after.renewalCount)}` : '';
         const copy = {
             approved: {
                 title: 'Promotion approved',
@@ -776,15 +777,15 @@ exports.onPromotionWritten = (0, firestore_2.onDocumentWritten)({ document: 'pro
                 title: 'Promotion rejected',
                 body: after.rejectionReason
                     ? `"${after.listingTitle}" was declined: ${after.rejectionReason}`
-                    : `"${after.listingTitle}" was declined. Review campaign guidelines and resubmit.`,
+                    : `"${after.listingTitle}" was declined. Review campaign guidelines and renew/resubmit.`,
             },
             active: {
-                title: 'Promotion is now live',
-                body: `Your campaign for "${after.listingTitle}" is actively running.`,
+                title: 'Promotion is now live!',
+                body: `"${after.listingTitle}" is now featured at the top of YardPlug for ${Number(after.durationDays || 3)} days.`,
             },
             ended: {
                 title: 'Promotion ended',
-                body: `Your campaign for "${after.listingTitle}" has finished.`,
+                body: `Your promotion for "${after.listingTitle}" has ended. Renew anytime to keep buyers seeing it first.`,
             },
         };
         if (copy[after.status]) {
@@ -794,8 +795,8 @@ exports.onPromotionWritten = (0, firestore_2.onDocumentWritten)({ document: 'pro
                 category: 'promotions',
                 title: copy[after.status].title,
                 body: copy[after.status].body,
-                actionUrl: '/sell',
-                sourceEventId: `promo_${promoId}_${after.status}`,
+                actionUrl: '/sell?tab=promote',
+                sourceEventId: `promo_${promoId}_${after.status}${renewalSuffix}`,
             });
         }
     }
@@ -914,6 +915,41 @@ exports.processScheduledNotificationJobs = (0, scheduler_1.onSchedule)('every 10
             v2_1.logger.error('Failed to dispatch campaign', { campaignId: campDoc.id, err });
             await campDoc.ref.update({ status: 'failed' });
         }
+    }
+    // Expire active promotions whose duration window has elapsed and remove sponsored boost from product
+    try {
+        const expiredPromosSnap = await db
+            .collection('promotions')
+            .where('status', '==', 'active')
+            .where('expiresAt', '<=', nowTs)
+            .limit(100)
+            .get();
+        for (const promoDoc of expiredPromosSnap.docs) {
+            const promoData = promoDoc.data();
+            const batch = db.batch();
+            batch.update(promoDoc.ref, {
+                status: 'ended',
+                endedAt: nowTs,
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            const productId = typeof promoData.productId === 'string' ? promoData.productId.trim() : '';
+            if (productId) {
+                const productRef = db.collection('products').doc(productId);
+                const productSnap = await productRef.get();
+                if (productSnap.exists && productSnap.data()?.activePromotionId === promoDoc.id) {
+                    batch.update(productRef, {
+                        isSponsored: false,
+                        promotedUntil: admin.firestore.FieldValue.delete(),
+                        activePromotionId: admin.firestore.FieldValue.delete(),
+                        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    });
+                }
+            }
+            await batch.commit();
+        }
+    }
+    catch (err) {
+        v2_1.logger.warn('Could not sweep expired promotions:', err);
     }
 });
 // ---- 9. Vendor Verification Status Notifications ----

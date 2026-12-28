@@ -5,6 +5,7 @@ import { useMarketplace } from '../../app/MarketplaceContext';
 import { EmptyState } from '../../components/EmptyState';
 import { ProductCard } from '../../components/ProductCard';
 import { ServiceCard } from '../../components/ServiceCard';
+import { isProductActivelyPromoted } from '../../constants/promotionPlans';
 import { NIGERIA_LOCATIONS } from '../../utils/format';
 
 type ExploreTab = 'products' | 'services';
@@ -66,6 +67,9 @@ export const ExplorePage: React.FC = () => {
     return [...list].sort((a, b) => {
       if (sortBy === 'price_asc') return a.priceKobo - b.priceKobo;
       if (sortBy === 'price_desc') return b.priceKobo - a.priceKobo;
+      const aPromoted = isProductActivelyPromoted(a) ? 1 : 0;
+      const bPromoted = isProductActivelyPromoted(b) ? 1 : 0;
+      if (aPromoted !== bPromoted) return bPromoted - aPromoted;
       if (sortBy === 'popular') return b.reviewCount - a.reviewCount;
       return b.createdAt.localeCompare(a.createdAt);
     });

@@ -12,6 +12,16 @@ interface ApiRes {
 }
 
 const BLUE_TICK_FEE_NGN = 1000;
+const BLUE_TICK_FEE_KOBO = BLUE_TICK_FEE_NGN * 100;
+const PROMOTION_PLANS_SERVER: Record<
+  string,
+  { id: string; name: string; feeNgn: number; feeKobo: number; durationDays: number }
+> = {
+  promo_3d: { id: 'promo_3d', name: 'Starter Boost', feeNgn: 500, feeKobo: 50000, durationDays: 3 },
+  promo_7d: { id: 'promo_7d', name: 'Weekly Spotlight', feeNgn: 1000, feeKobo: 100000, durationDays: 7 },
+  promo_14d: { id: 'promo_14d', name: 'Campus Push', feeNgn: 2000, feeKobo: 200000, durationDays: 14 },
+  promo_30d: { id: 'promo_30d', name: 'Monthly Showcase', feeNgn: 4000, feeKobo: 400000, durationDays: 30 },
+};
 const FLW_API_BASE = 'https://api.flutterwave.com/v3';
 
 function getHeader(req: ApiReq, name: string): string {
@@ -37,7 +47,11 @@ function isValidEmail(raw: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) && raw.length <= 160;
 }
 
-function buildSafeRedirectUrl(req: ApiReq, candidate: unknown): string {
+function buildSafeRedirectUrl(
+  req: ApiReq,
+  candidate: unknown,
+  defaultPath = '/sell?tab=bluetick'
+): string {
   const allowedOrigins = new Set<string>();
 
   const appUrl = (process.env.APP_URL || '').trim();
@@ -77,7 +91,7 @@ function buildSafeRedirectUrl(req: ApiReq, candidate: unknown): string {
   }
 
   const defaultOrigin = fallbackOrigin || [...allowedOrigins][0] || 'https://yard-plug.vercel.app';
-  const defaultRedirect = `${defaultOrigin}/sell?tab=bluetick`;
+  const defaultRedirect = `${defaultOrigin}${defaultPath}`;
 
   if (typeof candidate !== 'string' || !candidate.trim()) {
     return defaultRedirect;
@@ -117,6 +131,13 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
 
   const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Record<string, unknown>;
 
+  const purposeRaw = typeof body.purpose === 'string' ? body.purpose.trim() : 'blue_tick_verification';
+  const isPromotion = purposeRaw === 'product_promotion';
+  if (purposeRaw !== 'blue_tick_verification' && purposeRaw !== 'product_promotion') {
+    res.status(400).json({ error: 'Unsupported payment purpose.' });
+    return;
+  }
+
   const storeIdRaw = typeof body.storeId === 'string' ? body.storeId.trim() : '';
   const storeNameRaw = typeof body.storeName === 'string' ? body.storeName.trim() : '';
   const customerEmailRaw = typeof body.customerEmail === 'string' ? body.customerEmail.trim() : '';
@@ -136,7 +157,34 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
     return;
   }
 
-  const txRef = `YP-BT-${sanitizeIdPart(storeIdRaw)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  let feeNgn = BLUE_TICK_FEE_NGN;
+  let feeKobo = BLUE_TICK_FEE_KOBO;
+  let selectedPlan: { id: string; name: string; feeNgn: number; feeKobo: number; durationDays: number } | undefined;
+  let productIdRaw = '';
+  let productTitleRaw = '';
+
+  if (isPromotion) {
+    const planIdRaw = typeof body.planId === 'string' ? body.planId.trim() : '';
+    selectedPlan = PROMOTION_PLANS_SERVER[planIdRaw];
+    if (!selectedPlan) {
+      res.status(400).json({ error: 'Select a valid promotion plan (minimum ₦500 for 3 days).' });
+      return;
+    }
+    productIdRaw = typeof body.productId === 'string' ? body.productId.trim() : '';
+    productTitleRaw = typeof body.productTitle === 'string' ? body.productTitle.trim() : '';
+    if (!productIdRaw || productIdRaw.length > 100 || !/^[a-zA-Z0-9_-]+$/.test(productIdRaw)) {
+      res.status(400).json({ error: 'A valid productId is required to promote a product.' });
+      return;
+    }
+    if (!productTitleRaw || productTitleRaw.length < 2 || productTitleRaw.length > 120) {
+      res.status(400).json({ error: 'A valid productTitle is required.' });
+      return;
+    }
+    feeNgn = selectedPlan.feeNgn;
+    feeKobo = selectedPlan.feeKobo;
+  }
+
+  const txRef = `${isPromotion ? 'YP-PR' : 'YP-BT'}-${sanitizeIdPart(storeIdRaw)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const secretKey = getSecretKey();
 
   if (!secretKey) {
@@ -144,7 +192,10 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
       configured: false,
       provider: 'flutterwave',
       reference: txRef,
-      feeNgn: BLUE_TICK_FEE_NGN,
+      feeNgn,
+      feeKobo,
+      planId: selectedPlan?.id,
+      durationDays: selectedPlan?.durationDays,
       currency: 'NGN',
       message:
         'Flutterwave live payments are not configured yet. Add FLUTTERWAVE_SECRET_KEY in your hosting environment variables and redeploy.',
@@ -162,7 +213,11 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
     return;
   }
 
-  const redirectUrl = buildSafeRedirectUrl(req, body.redirectUrl);
+  const redirectUrl = buildSafeRedirectUrl(
+    req,
+    body.redirectUrl,
+    isPromotion ? '/sell?tab=promote' : '/sell?tab=bluetick'
+  );
   const safeName = (customerNameRaw || storeNameRaw).slice(0, 100);
   const safePhone = customerPhoneRaw.replace(/[^\d+]/g, '').slice(0, 20);
 
@@ -175,8 +230,8 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
       },
       body: JSON.stringify({
         tx_ref: txRef,
-        // Server-authoritative Blue Tick review fee — never read from client body.
-        amount: BLUE_TICK_FEE_NGN,
+        // Server-authoritative fee derived from plan/catalog — never read from client body.
+        amount: feeNgn,
         currency: 'NGN',
         redirect_url: redirectUrl,
         customer: {
@@ -184,15 +239,31 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
           name: safeName,
           ...(safePhone ? { phonenumber: safePhone } : {}),
         },
-        customizations: {
-          title: 'YardPlug Verified',
-          description: `Blue Tick verification review fee (₦${BLUE_TICK_FEE_NGN.toLocaleString('en-NG')}) for ${storeNameRaw}`,
-        },
-        meta: {
-          purpose: 'blue_tick_verification',
-          storeId: storeIdRaw,
-          storeName: storeNameRaw,
-        },
+        customizations: isPromotion && selectedPlan
+          ? {
+              title: 'YardPlug Promote',
+              description: `${selectedPlan.name} (${selectedPlan.durationDays} days · ₦${feeNgn.toLocaleString('en-NG')}) for ${productTitleRaw}`,
+            }
+          : {
+              title: 'YardPlug Verified',
+              description: `Blue Tick verification review fee (₦${BLUE_TICK_FEE_NGN.toLocaleString('en-NG')}) for ${storeNameRaw}`,
+            },
+        meta: isPromotion && selectedPlan
+          ? {
+              purpose: 'product_promotion',
+              planId: selectedPlan.id,
+              durationDays: String(selectedPlan.durationDays),
+              expectedAmountNgn: String(selectedPlan.feeNgn),
+              storeId: storeIdRaw,
+              storeName: storeNameRaw,
+              productId: productIdRaw,
+              productTitle: productTitleRaw,
+            }
+          : {
+              purpose: 'blue_tick_verification',
+              storeId: storeIdRaw,
+              storeName: storeNameRaw,
+            },
       }),
     });
 
@@ -230,7 +301,10 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
       provider: 'flutterwave',
       reference: txRef,
       paymentUrl: flwJson.data.link,
-      feeNgn: BLUE_TICK_FEE_NGN,
+      feeNgn,
+      feeKobo,
+      planId: selectedPlan?.id,
+      durationDays: selectedPlan?.durationDays,
       currency: 'NGN',
       message: 'Flutterwave checkout link created.',
     });

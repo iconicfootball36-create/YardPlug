@@ -223,7 +223,7 @@ service cloud.firestore {
 
     function isValidProduct(data, productId) {
       return data.keys().hasAll(['id', 'storeId', 'ownerUid', 'vendorName', 'title', 'description', 'category', 'priceKobo', 'stock', 'location', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'storeId', 'ownerUid', 'vendorName', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'rating', 'reviewCount', 'status', 'isSponsored', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'storeId', 'ownerUid', 'vendorName', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'rating', 'reviewCount', 'status', 'isSponsored', 'promotedUntil', 'activePromotionId', 'createdAt', 'updatedAt']) &&
         data.id == productId &&
         isValidId(data.storeId) &&
         isValidId(data.ownerUid) &&
@@ -240,6 +240,8 @@ service cloud.firestore {
         (!('rating' in data) || isValidRating(data.rating)) &&
         (!('reviewCount' in data) || isNonNegativeInt(data.reviewCount, 1000000)) &&
         (!('isSponsored' in data) || data.isSponsored is bool) &&
+        (!('promotedUntil' in data) || data.promotedUntil is timestamp) &&
+        (!('activePromotionId' in data) || data.activePromotionId == '' || isValidId(data.activePromotionId)) &&
         data.status in ['active', 'draft', 'paused', 'removed'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -447,17 +449,45 @@ service cloud.firestore {
 
     function isValidPromotion(data, promoId) {
       return data.keys().hasAll(['id', 'storeId', 'vendorUid', 'storeName', 'listingTitle', 'budgetKobo', 'durationDays', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'storeId', 'vendorUid', 'storeName', 'listingTitle', 'budgetKobo', 'durationDays', 'status', 'rejectionReason', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'storeId', 'vendorUid', 'storeName', 'productId', 'listingType', 'listingTitle',
+          'planId', 'budgetKobo', 'durationDays', 'paymentMethod', 'paymentStatus',
+          'paymentReference', 'flwTransactionId', 'payerName', 'proofImageUrl',
+          'status', 'startsAt', 'expiresAt', 'endedAt', 'approvedAt', 'approvedBy', 'rejectionReason',
+          'impressionsCount', 'productViewsCount', 'salesCount', 'salesRevenueKobo',
+          'renewalCount', 'lastRenewedAt', 'createdAt', 'updatedAt'
+        ]) &&
         data.id == promoId &&
         isValidId(data.storeId) &&
         isValidId(data.vendorUid) &&
         isNonEmptyStr(data.storeName, 2, 100) &&
+        (!('productId' in data) || isValidId(data.productId)) &&
+        (!('listingType' in data) || data.listingType in ['product', 'service']) &&
         isNonEmptyStr(data.listingTitle, 2, 120) &&
+        (!('planId' in data) || data.planId in ['promo_3d', 'promo_7d', 'promo_14d', 'promo_30d']) &&
         isNonNegativeInt(data.budgetKobo, 500000000) &&
+        data.budgetKobo >= 50000 &&
         isNonNegativeInt(data.durationDays, 365) &&
-        data.durationDays >= 1 &&
+        data.durationDays >= 3 &&
+        (!('paymentMethod' in data) || data.paymentMethod in ['flutterwave', 'bank_transfer']) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['pending_verification', 'paid', 'verified', 'failed']) &&
+        isOptionalStr(data, 'paymentReference', 120) &&
+        isOptionalStr(data, 'flwTransactionId', 64) &&
+        isOptionalStr(data, 'payerName', 100) &&
+        isOptionalListingImage(data, 'proofImageUrl') &&
         data.status in ['pending', 'approved', 'rejected', 'active', 'ended'] &&
+        (!('startsAt' in data) || data.startsAt is timestamp) &&
+        (!('expiresAt' in data) || data.expiresAt is timestamp) &&
+        (!('endedAt' in data) || data.endedAt is timestamp) &&
+        (!('approvedAt' in data) || data.approvedAt is timestamp) &&
+        isOptionalStr(data, 'approvedBy', 128) &&
         isOptionalStr(data, 'rejectionReason', 300) &&
+        (!('impressionsCount' in data) || isNonNegativeInt(data.impressionsCount, 100000000)) &&
+        (!('productViewsCount' in data) || isNonNegativeInt(data.productViewsCount, 100000000)) &&
+        (!('salesCount' in data) || isNonNegativeInt(data.salesCount, 10000000)) &&
+        (!('salesRevenueKobo' in data) || isNonNegativeInt(data.salesRevenueKobo, 500000000000)) &&
+        (!('renewalCount' in data) || isNonNegativeInt(data.renewalCount, 10000)) &&
+        (!('lastRenewedAt' in data) || data.lastRenewedAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -711,10 +741,15 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'isSponsored', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'isSponsored', 'promotedUntil', 'activePromotionId', 'updatedAt'])) ||
           (isVerified() && existing().ownerUid == request.auth.uid &&
             (incoming().status != 'active' || isApprovedVendorForStore(existing().storeId)) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'status', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'priceKobo', 'compareAtPriceKobo', 'stock', 'location', 'imageUrl', 'gallery', 'status', 'updatedAt'])) ||
+          (isVerified() && existing().ownerUid == request.auth.uid &&
+            incoming().isSponsored == false &&
+            (!('activePromotionId' in incoming()) || incoming().activePromotionId == '') &&
+            (!('promotedUntil' in incoming()) || incoming().promotedUntil <= request.time) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isSponsored', 'promotedUntil', 'activePromotionId', 'updatedAt']))
         );
       allow delete: if isSignedIn() && isValidId(productId) && (existing().ownerUid == request.auth.uid || isAdmin());
     }
@@ -1043,18 +1078,100 @@ service cloud.firestore {
         isValidPromotion(incoming(), promotionId) &&
         incoming().vendorUid == request.auth.uid &&
         incoming().status == 'pending' &&
+        incoming().paymentMethod in ['flutterwave', 'bank_transfer'] &&
+        incoming().paymentStatus in ['pending_verification', 'paid'] &&
+        !('startsAt' in incoming()) &&
+        !('expiresAt' in incoming()) &&
+        !('endedAt' in incoming()) &&
+        !('approvedAt' in incoming()) &&
+        !('approvedBy' in incoming()) &&
+        (!('impressionsCount' in incoming()) || incoming().impressionsCount == 0) &&
+        (!('productViewsCount' in incoming()) || incoming().productViewsCount == 0) &&
+        (!('salesCount' in incoming()) || incoming().salesCount == 0) &&
+        (!('salesRevenueKobo' in incoming()) || incoming().salesRevenueKobo == 0) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         isApprovedVendorForStore(incoming().storeId);
-      allow update: if isAdmin() &&
+      allow update: if isSignedIn() &&
         isValidId(promotionId) &&
         isValidPromotion(incoming(), promotionId) &&
         incoming().vendorUid == existing().vendorUid &&
         incoming().storeId == existing().storeId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'updatedAt']);
-      allow delete: if isAdmin() && isValidId(promotionId);
+        (
+          (isAdmin() &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentStatus', 'startsAt', 'expiresAt', 'endedAt',
+              'approvedAt', 'approvedBy', 'rejectionReason', 'updatedAt'
+            ])) ||
+          (isVerified() &&
+            existing().vendorUid == request.auth.uid &&
+            existing().status == 'active' &&
+            'expiresAt' in existing() &&
+            existing().expiresAt <= request.time &&
+            incoming().status == 'ended' &&
+            incoming().endedAt == request.time &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'updatedAt'])) ||
+          (isVerified() &&
+            existing().vendorUid == request.auth.uid &&
+            (
+              existing().status in ['ended', 'rejected'] ||
+              (existing().status == 'active' && 'expiresAt' in existing() && existing().expiresAt <= request.time)
+            ) &&
+            incoming().status == 'pending' &&
+            incoming().paymentMethod in ['flutterwave', 'bank_transfer'] &&
+            incoming().paymentStatus in ['pending_verification', 'paid'] &&
+            incoming().lastRenewedAt == request.time &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'planId', 'budgetKobo', 'durationDays', 'paymentMethod', 'paymentStatus',
+              'paymentReference', 'flwTransactionId', 'payerName', 'proofImageUrl',
+              'status', 'rejectionReason', 'renewalCount', 'lastRenewedAt', 'updatedAt'
+            ])) ||
+          (isVerified() &&
+            existing().vendorUid == request.auth.uid &&
+            existing().status in ['active', 'ended'] &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['salesCount', 'salesRevenueKobo', 'updatedAt']) &&
+            (!('salesCount' in existing())
+              ? (incoming().salesCount >= 1 && incoming().salesCount <= 50)
+              : (incoming().salesCount > existing().salesCount && incoming().salesCount <= existing().salesCount + 50)) &&
+            (!('salesRevenueKobo' in existing())
+              ? incoming().salesRevenueKobo >= 0
+              : incoming().salesRevenueKobo >= existing().salesRevenueKobo)) ||
+          (existing().status == 'active' &&
+            (!('expiresAt' in existing()) || existing().expiresAt > request.time) &&
+            (
+              (incoming().diff(existing()).affectedKeys().hasOnly(['impressionsCount']) &&
+                (!('impressionsCount' in existing())
+                  ? incoming().impressionsCount == 1
+                  : incoming().impressionsCount == existing().impressionsCount + 1)) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['productViewsCount']) &&
+                (!('productViewsCount' in existing())
+                  ? incoming().productViewsCount == 1
+                  : incoming().productViewsCount == existing().productViewsCount + 1)) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['salesCount', 'salesRevenueKobo']) &&
+                (!('salesCount' in existing())
+                  ? (incoming().salesCount >= 1 && incoming().salesCount <= 50)
+                  : (incoming().salesCount > existing().salesCount && incoming().salesCount <= existing().salesCount + 50)) &&
+                (!('salesRevenueKobo' in existing())
+                  ? incoming().salesRevenueKobo >= 0
+                  : incoming().salesRevenueKobo >= existing().salesRevenueKobo))
+            ))
+        );
+      allow delete: if isSignedIn() &&
+        isValidId(promotionId) &&
+        (
+          isAdmin() ||
+          (isVerified() &&
+            existing().vendorUid == request.auth.uid &&
+            (
+              existing().status in ['ended', 'rejected'] ||
+              (existing().status == 'active' && 'expiresAt' in existing() && existing().expiresAt <= request.time)
+            ))
+        );
     }
 
     match /verificationRequests/{requestId} {

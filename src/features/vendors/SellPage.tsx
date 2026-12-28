@@ -43,10 +43,17 @@ import { BusinessHoursPicker } from '../../components/BusinessHoursPicker';
 import { ListingVisual } from '../../components/ListingVisual';
 import { DualPresenceBar } from '../../components/PresenceBadge';
 import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
+import {
+  PROMOTION_PLANS,
+  getEffectivePromotionStatus,
+  getPromotionDaysRemaining,
+  getPromotionPlanById,
+} from '../../constants/promotionPlans';
 import { usePresenceMap } from '../../hooks/usePresence';
 import {
   getFlutterwaveStatus,
   initiateBlueTickFlutterwavePayment,
+  initiatePromotionFlutterwavePayment,
   verifyFlutterwavePayment,
   type FlutterwaveVerifyResult,
 } from '../../services/payments';
@@ -61,6 +68,8 @@ import type {
   CategorySlug,
   ListingStatus,
   Product,
+  PromotionPaymentMethod,
+  PromotionPlanId,
   Service,
   VendorApplication,
   VendorEvidenceFile,
@@ -114,6 +123,9 @@ export const SellPage: React.FC = () => {
     unreadMessagesCount,
     promotions,
     submitPromotion,
+    renewPromotion,
+    deletePromotion,
+    logPromotionDirectSale,
     listingPackages,
     verificationRequests,
     submitBlueTickPayment,
@@ -122,9 +134,12 @@ export const SellPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [tab, setTab] = useState<VendorTab>(() =>
-    searchParams.get('tab') === 'bluetick' ? 'bluetick' : 'overview'
-  );
+  const [tab, setTab] = useState<VendorTab>(() => {
+    const t = searchParams.get('tab');
+    if (t === 'bluetick') return 'bluetick';
+    if (t === 'promote') return 'promote';
+    return 'overview';
+  });
   const [editingApplication, setEditingApplication] = useState(false);
   const [step, setStep] = useState<number>(1);
   const [submitting, setSubmitting] = useState(false);
@@ -231,10 +246,27 @@ export const SellPage: React.FC = () => {
   }, [myStore?.id, myStore?.updatedAt]);
 
   // YardPlug Promote state
+  const [promoProductId, setPromoProductId] = useState('');
   const [promoTitle, setPromoTitle] = useState('');
-  const [promoBudget, setPromoBudget] = useState('5000');
-  const [promoDays, setPromoDays] = useState('7');
+  const [promoPlanId, setPromoPlanId] = useState<PromotionPlanId>('promo_3d');
+  const [promoPayMethod, setPromoPayMethod] = useState<PromotionPaymentMethod>('flutterwave');
+  const [promoPayRef, setPromoPayRef] = useState('');
+  const [promoPayerName, setPromoPayerName] = useState(profile?.displayName || '');
+  const [promoProofUrl, setPromoProofUrl] = useState('');
+  const [promoError, setPromoError] = useState<string | null>(null);
   const [submittingPromo, setSubmittingPromo] = useState(false);
+  const [generatingPromoFlw, setGeneratingPromoFlw] = useState(false);
+  const [promoFlwUrl, setPromoFlwUrl] = useState<string | null>(null);
+  const [promoFlwTxRef, setPromoFlwTxRef] = useState('');
+  const [promoFlwNote, setPromoFlwNote] = useState<string | null>(null);
+  const [verifyingPromoFlw, setVerifyingPromoFlw] = useState(false);
+  const [promoFlwVerified, setPromoFlwVerified] = useState<FlutterwaveVerifyResult | null>(null);
+  const [renewingPromoId, setRenewingPromoId] = useState<string | null>(null);
+  const [confirmDeletePromoId, setConfirmDeletePromoId] = useState<string | null>(null);
+  const [deletingPromoId, setDeletingPromoId] = useState<string | null>(null);
+  const [loggingSalePromoId, setLoggingSalePromoId] = useState<string | null>(null);
+  const [logSaleQty, setLogSaleQty] = useState('1');
+  const [savingDirectSale, setSavingDirectSale] = useState(false);
 
   // Paid YardPlug Verified / Blue Tick (₦1,000 review fee) state
   const [blueTickMethod, setBlueTickMethod] = useState<VerificationPaymentMethod>('flutterwave_pending');
@@ -262,7 +294,7 @@ export const SellPage: React.FC = () => {
   const accountEmail = firebaseUser?.email || profile?.email || '';
 
   useEffect(() => {
-    if (tab !== 'bluetick') return;
+    if (tab !== 'bluetick' && tab !== 'promote') return;
     let cancelled = false;
     void getFlutterwaveStatus().then((status) => {
       if (!cancelled) {
@@ -282,12 +314,109 @@ export const SellPage: React.FC = () => {
 
     if (paramTab === 'bluetick') {
       setTab('bluetick');
+    } else if (paramTab === 'promote') {
+      setTab('promote');
     }
 
     if (!myStore || (!txRef && !transactionId)) return;
     const returnKey = `${txRef}:${transactionId}:${statusParam}`;
     if (handledFlwReturnRef.current === returnKey) return;
     handledFlwReturnRef.current = returnKey;
+
+    const isPromoReturn = paramTab === 'promote' || txRef.startsWith('YP-PR-');
+
+    if (isPromoReturn) {
+      setTab('promote');
+      setPromoPayMethod('flutterwave');
+      if (txRef) {
+        setPromoFlwTxRef(txRef);
+        setPromoPayRef(txRef);
+      }
+
+      let draftPlanId: PromotionPlanId | undefined;
+      let draftProductId: string | undefined;
+      try {
+        const rawDraft = window.sessionStorage.getItem('yp_promo_flw_draft');
+        if (rawDraft) {
+          const parsed = JSON.parse(rawDraft) as {
+            renewPromoId?: string;
+            productId?: string;
+            productTitle?: string;
+            planId?: PromotionPlanId;
+          };
+          if (parsed.renewPromoId) setRenewingPromoId(parsed.renewPromoId);
+          if (parsed.productId) {
+            draftProductId = parsed.productId;
+            setPromoProductId(parsed.productId);
+          }
+          if (parsed.productTitle) setPromoTitle(parsed.productTitle);
+          if (parsed.planId && getPromotionPlanById(parsed.planId)) {
+            draftPlanId = parsed.planId;
+            setPromoPlanId(parsed.planId);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+
+      if (statusParam === 'cancelled' || statusParam === 'canceled') {
+        setPromoFlwNote('Flutterwave checkout was cancelled before payment completed.');
+        const next = new URLSearchParams(searchParams);
+        next.delete('status');
+        next.delete('transaction_id');
+        next.delete('tx_ref');
+        setSearchParams(next, { replace: true });
+        return;
+      }
+
+      setVerifyingPromoFlw(true);
+      setPromoError(null);
+      setPromoFlwNote('Checking your promotion payment with Flutterwave…');
+      void verifyFlutterwavePayment({
+        transactionId: transactionId || undefined,
+        txRef: txRef || undefined,
+        storeId: myStore.id,
+        purpose: 'product_promotion',
+        planId: draftPlanId,
+        productId: draftProductId,
+      })
+        .then((res) => {
+          setFlwConfigured(res.configured);
+          setPromoFlwVerified(res);
+          if (res.reference) {
+            setPromoFlwTxRef(res.reference);
+            setPromoPayRef(res.reference);
+          }
+          if (res.planId && getPromotionPlanById(res.planId)) {
+            setPromoPlanId(res.planId as PromotionPlanId);
+          }
+          if (res.productId) {
+            setPromoProductId(res.productId);
+          }
+          if (res.payerName) {
+            setPromoPayerName((prev) => prev.trim() || res.payerName || '');
+          }
+          if (res.verified) {
+            setPromoFlwNote(null);
+            pushToast(
+              'Payment verified',
+              'Flutterwave confirmed your promotion payment. Submit below for admin approval to go live.',
+              'success'
+            );
+          } else {
+            setPromoFlwNote(res.message);
+          }
+        })
+        .finally(() => {
+          setVerifyingPromoFlw(false);
+          const next = new URLSearchParams(searchParams);
+          next.delete('status');
+          next.delete('transaction_id');
+          next.delete('tx_ref');
+          setSearchParams(next, { replace: true });
+        });
+      return;
+    }
 
     setTab('bluetick');
     setBlueTickMethod('flutterwave_pending');
@@ -313,6 +442,7 @@ export const SellPage: React.FC = () => {
       transactionId: transactionId || undefined,
       txRef: txRef || undefined,
       storeId: myStore.id,
+      purpose: 'blue_tick_verification',
     })
       .then((res) => {
         setFlwConfigured(res.configured);
@@ -1763,8 +1893,17 @@ export const SellPage: React.FC = () => {
     }
   };
 
-  const handlePromoteListing = (listingTitle: string) => {
+  const handlePromoteListing = (listingTitle: string, productId?: string) => {
+    setRenewingPromoId(null);
     setPromoTitle(listingTitle);
+    if (productId) {
+      setPromoProductId(productId);
+    }
+    setPromoError(null);
+    setPromoFlwVerified(null);
+    setPromoFlwUrl(null);
+    setPromoFlwTxRef('');
+    setPromoPayRef('');
     setTab('promote');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -2290,8 +2429,8 @@ export const SellPage: React.FC = () => {
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => handlePromoteListing(p.title)}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#2457D6] hover:bg-blue-50 inline-flex items-center gap-1"
+                      onClick={() => handlePromoteListing(p.title, p.id)}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#2457D6] hover:bg-blue-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <Sparkles className="w-3.5 h-3.5" /> Promote
                     </button>
@@ -2946,147 +3085,765 @@ export const SellPage: React.FC = () => {
         </div>
       )}
 
-      {tab === 'promote' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!promoTitle.trim()) return;
+      {tab === 'promote' && (() => {
+        const activeVendorProducts = myProducts.filter((p) => p.status === 'active');
+        const resolvedProduct =
+          activeVendorProducts.find((p) => p.id === promoProductId) ??
+          (renewingPromoId
+            ? myProducts.find((p) => p.id === promotions.find((x) => x.id === renewingPromoId)?.productId)
+            : undefined) ??
+          activeVendorProducts[0];
+        const selectedPlan = getPromotionPlanById(promoPlanId) ?? PROMOTION_PLANS[0];
+        const myPromotions = promotions.filter((p) => p.storeId === myStore.id || p.vendorUid === profile?.uid);
+        const totalImpressions = myPromotions.reduce((acc, p) => acc + (p.impressionsCount || 0), 0);
+        const totalProductViews = myPromotions.reduce((acc, p) => acc + (p.productViewsCount || 0), 0);
+        const totalAdSales = myPromotions.reduce((acc, p) => acc + (p.salesCount || 0), 0);
+        const totalAdRevenueKobo = myPromotions.reduce((acc, p) => acc + (p.salesRevenueKobo || 0), 0);
+
+        const handleStartPromoFlw = async (targetProduct: Product | undefined, renewId: string | null) => {
+          if (!targetProduct) {
+            setPromoError('Select an active product to promote first.');
+            return;
+          }
+          const email = accountEmail.trim();
+          if (!email) {
+            setPromoError('A valid email address on your account is required for Flutterwave checkout.');
+            return;
+          }
+          setGeneratingPromoFlw(true);
+          setPromoError(null);
+          setPromoFlwNote(null);
+          setPromoFlwVerified(null);
+          try {
+            const res = await initiatePromotionFlutterwavePayment({
+              storeId: myStore.id,
+              storeName: myStore.name,
+              productId: targetProduct.id,
+              productTitle: targetProduct.title,
+              planId: selectedPlan.id,
+              customerEmail: email,
+              customerName: promoPayerName.trim() || myStore.name,
+              customerPhone: myApplication?.contactPhone || myStore.whatsappPhone || '',
+              redirectUrl: `${window.location.origin}/sell?tab=promote`,
+            });
+            setFlwConfigured(res.configured);
+            if (res.error) {
+              setPromoError(res.error);
+              return;
+            }
+            if (res.reference) {
+              setPromoFlwTxRef(res.reference);
+              setPromoPayRef(res.reference);
+            }
+            try {
+              window.sessionStorage.setItem(
+                'yp_promo_flw_draft',
+                JSON.stringify({
+                  renewPromoId: renewId || undefined,
+                  productId: targetProduct.id,
+                  productTitle: targetProduct.title,
+                  planId: selectedPlan.id,
+                  txRef: res.reference,
+                })
+              );
+            } catch {
+              // ignore
+            }
+            if (!res.configured) {
+              setPromoFlwUrl(null);
+              setPromoFlwNote(res.message);
+              return;
+            }
+            if (res.paymentUrl) {
+              setPromoFlwUrl(res.paymentUrl);
+              setPromoFlwNote(
+                `Checkout link ready for ${selectedPlan.name} (${formatNaira(selectedPlan.budgetKobo)}). Pay on Flutterwave, then click "Verify payment" below.`
+              );
+            }
+          } finally {
+            setGeneratingPromoFlw(false);
+          }
+        };
+
+        const handleVerifyPromoFlw = async (targetProductId?: string) => {
+          const refToCheck = (promoFlwTxRef || promoPayRef).trim();
+          if (refToCheck.length < 4) {
+            setPromoError('Start Flutterwave checkout or enter your tx_ref first.');
+            return;
+          }
+          setVerifyingPromoFlw(true);
+          setPromoError(null);
+          try {
+            const res = await verifyFlutterwavePayment({
+              txRef: refToCheck,
+              storeId: myStore.id,
+              purpose: 'product_promotion',
+              planId: selectedPlan.id,
+              productId: targetProductId,
+            });
+            setFlwConfigured(res.configured);
+            setPromoFlwVerified(res);
+            if (res.reference) {
+              setPromoFlwTxRef(res.reference);
+              setPromoPayRef(res.reference);
+            }
+            if (res.payerName && !promoPayerName.trim()) {
+              setPromoPayerName(res.payerName);
+            }
+            if (res.verified) {
+              setPromoFlwNote(null);
+              pushToast(
+                'Payment verified',
+                `Flutterwave confirmed ${formatNaira(selectedPlan.budgetKobo)}. Submit below for admin approval.`,
+                'success'
+              );
+            } else {
+              setPromoFlwNote(res.message);
+            }
+          } finally {
+            setVerifyingPromoFlw(false);
+          }
+        };
+
+        const handlePromoProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file) return;
+          setPromoError(null);
+          try {
+            const dataUrl = await compressListingImage(file);
+            setPromoProofUrl(dataUrl);
+          } catch (err) {
+            setPromoError(err instanceof Error ? err.message : 'Could not load receipt image.');
+          }
+        };
+
+        const handleSubmitPromotionForm = async (e: React.FormEvent) => {
+          e.preventDefault();
+          setPromoError(null);
+          const targetProduct = resolvedProduct;
+          if (!targetProduct) {
+            setPromoError('Publish an active product first before starting a promotion.');
+            return;
+          }
+          const cleanRef = promoPayRef.trim();
+          if (cleanRef.length < 4) {
+            setPromoError(
+              promoPayMethod === 'flutterwave'
+                ? 'Start Flutterwave checkout and complete payment first.'
+                : 'Enter your bank transfer reference (at least 4 characters).'
+            );
+            return;
+          }
+
+          let verifiedTransactionId = promoFlwVerified?.transactionId;
+          if (promoPayMethod === 'flutterwave') {
+            if (flwConfigured === false) {
+              setPromoError(
+                'Live Flutterwave payments are not configured yet. Add FLUTTERWAVE_SECRET_KEY in Settings, or use Bank Transfer.'
+              );
+              return;
+            }
+            const alreadyVerified =
+              promoFlwVerified?.verified &&
+              (!promoFlwVerified.reference || promoFlwVerified.reference === cleanRef);
+            if (!alreadyVerified) {
               setSubmittingPromo(true);
               try {
-                const ok = await submitPromotion({
-                  listingTitle: promoTitle.trim(),
-                  budgetKobo: nairaToKobo(Math.max(500, Number(promoBudget) || 5000)),
-                  durationDays: Math.max(1, Number(promoDays) || 7),
+                const check = await verifyFlutterwavePayment({
+                  txRef: cleanRef,
+                  storeId: myStore.id,
+                  purpose: 'product_promotion',
+                  planId: selectedPlan.id,
+                  productId: targetProduct.id,
                 });
-                if (ok) {
-                  setPromoTitle('');
+                setFlwConfigured(check.configured);
+                setPromoFlwVerified(check);
+                if (!check.configured) {
+                  setPromoError('Live Flutterwave payments are not configured yet. Use Bank Transfer instead.');
+                  return;
                 }
+                if (!check.verified) {
+                  setPromoFlwNote(check.message);
+                  setPromoError(
+                    check.message || `Complete your ${formatNaira(selectedPlan.budgetKobo)} Flutterwave payment first.`
+                  );
+                  return;
+                }
+                verifiedTransactionId = check.transactionId;
               } finally {
                 setSubmittingPromo(false);
               }
-            }}
-            className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5"
-          >
-            <h2 className="text-base font-bold text-[#172C35] inline-flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#2457D6]" /> YardPlug Promote
-            </h2>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Submit a product, service, or store promotion for admin review. Approved campaigns show a clear <strong>Sponsored</strong> label alongside organic results — promotions increase visibility but do not guarantee sales.
-            </p>
-            {(myProducts.length > 0 || myServices.length > 0) && (
-              <div>
-                <label htmlFor="promo-select" className="block text-xs font-medium text-slate-600 mb-1">
-                  Choose product or service
-                </label>
-                <select
-                  id="promo-select"
-                  value={
-                    myProducts.some((p) => p.title === promoTitle) || myServices.some((s) => s.title === promoTitle)
-                      ? promoTitle
-                      : ''
-                  }
-                  onChange={(e) => {
-                    if (e.target.value) setPromoTitle(e.target.value);
-                  }}
-                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
-                >
-                  <option value="">-- Select from your listings --</option>
-                  {myProducts.map((p) => (
-                    <option key={`promo-p-${p.id}`} value={p.title}>
-                      Product: {p.title} ({formatNaira(p.priceKobo)})
-                    </option>
-                  ))}
-                  {myServices.map((s) => (
-                    <option key={`promo-s-${s.id}`} value={s.title}>
-                      Service: {s.title} ({formatNaira(s.startingPriceKobo)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div>
-              <label htmlFor="promo-title" className="block text-xs font-medium text-slate-600 mb-1">
-                Listing title to promote
-              </label>
-              <input
-                id="promo-title"
-                required
-                minLength={2}
-                maxLength={120}
-                value={promoTitle}
-                onChange={(e) => setPromoTitle(e.target.value)}
-                placeholder="e.g., Heavyweight Hoodie"
-                className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="promo-budget" className="block text-xs font-medium text-slate-600 mb-1">
-                  Budget (₦)
-                </label>
-                <input
-                  id="promo-budget"
-                  required
-                  type="number"
-                  min={500}
-                  value={promoBudget}
-                  onChange={(e) => setPromoBudget(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label htmlFor="promo-days" className="block text-xs font-medium text-slate-600 mb-1">
-                  Duration (days)
-                </label>
-                <input
-                  id="promo-days"
-                  required
-                  type="number"
-                  min={1}
-                  max={90}
-                  value={promoDays}
-                  onChange={(e) => setPromoDays(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums"
-                />
-              </div>
-            </div>
-            <button
-              type="submit"
-              disabled={submittingPromo}
-              className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
-            >
-              {submittingPromo ? 'Submitting...' : 'Submit campaign'}
-            </button>
-          </form>
+            }
+          }
 
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
-            {promotions.length === 0 ? (
-              <p className="p-6 text-sm text-slate-500">No promotion campaigns submitted yet.</p>
-            ) : (
-              promotions.map((promo) => (
-                <div key={promo.id} className="p-4 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-sm font-bold text-[#172C35] truncate">{promo.listingTitle}</p>
-                    <span className="text-xs font-semibold capitalize text-[#2457D6] shrink-0">
-                      {promo.status}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 tabular-nums">
-                    Budget: {formatNaira(promo.budgetKobo)} · {promo.durationDays} days
-                  </p>
-                  {promo.rejectionReason && (
-                    <p className="text-xs text-red-700">Reason: {promo.rejectionReason}</p>
-                  )}
-                  <p className="text-[11px] text-slate-400">
-                    Campaign analytics appear once live promotion tracking is connected.
+          setSubmittingPromo(true);
+          try {
+            const payload = {
+              planId: selectedPlan.id,
+              paymentMethod: promoPayMethod,
+              paymentStatus: (promoPayMethod === 'flutterwave' ? 'paid' : 'pending_verification') as
+                | 'paid'
+                | 'pending_verification',
+              paymentReference: cleanRef,
+              flwTransactionId: verifiedTransactionId,
+              payerName: promoPayerName.trim() || undefined,
+              proofImageUrl: promoProofUrl.trim() || undefined,
+            };
+
+            const ok = renewingPromoId
+              ? await renewPromotion(renewingPromoId, payload)
+              : await submitPromotion({
+                  ...payload,
+                  productId: targetProduct.id,
+                  listingTitle: (promoTitle.trim() || targetProduct.title).slice(0, 120),
+                  budgetKobo: selectedPlan.budgetKobo,
+                  durationDays: selectedPlan.durationDays,
+                });
+
+            if (ok) {
+              setRenewingPromoId(null);
+              setPromoPayRef('');
+              setPromoProofUrl('');
+              setPromoFlwUrl(null);
+              setPromoFlwTxRef('');
+              setPromoFlwNote(null);
+              setPromoFlwVerified(null);
+              try {
+                window.sessionStorage.removeItem('yp_promo_flw_draft');
+              } catch {
+                // ignore
+              }
+            }
+          } finally {
+            setSubmittingPromo(false);
+          }
+        };
+
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <form
+              onSubmit={(e) => void handleSubmitPromotionForm(e)}
+              className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-[#172C35] inline-flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#2457D6]" />
+                    {renewingPromoId ? 'Renew Promotion' : 'Promote a Product'}
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                    Minimum plan is <strong>₦500 for 3 days</strong>. Once approved by admin, your product goes live at the top of <strong>Featured Products</strong> with a <strong>Promoted</strong> badge until its duration ends.
                   </p>
                 </div>
-              ))
-            )}
+                {renewingPromoId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenewingPromoId(null);
+                      setPromoFlwVerified(null);
+                      setPromoFlwUrl(null);
+                      setPromoPayRef('');
+                      setPromoError(null);
+                    }}
+                    className="text-xs font-semibold text-slate-500 hover:text-[#172C35] whitespace-nowrap shrink-0"
+                  >
+                    Cancel renew
+                  </button>
+                )}
+              </div>
+
+              {promoError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{promoError}</span>
+                </div>
+              )}
+
+              {activeVendorProducts.length === 0 && !renewingPromoId ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-2">
+                  <p className="font-semibold">No active products to promote yet</p>
+                  <p>Publish at least one active product first before purchasing a promotion plan.</p>
+                  <button
+                    type="button"
+                    onClick={() => setTab('products')}
+                    className="min-h-[34px] px-3 rounded-lg bg-[#172C35] text-white text-xs font-semibold"
+                  >
+                    Go to Products
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label htmlFor="promo-product-select" className="block text-xs font-medium text-slate-600 mb-1">
+                      Product to boost
+                    </label>
+                    <select
+                      id="promo-product-select"
+                      disabled={Boolean(renewingPromoId)}
+                      value={resolvedProduct?.id || ''}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        const found = activeVendorProducts.find((p) => p.id === nextId);
+                        setPromoProductId(nextId);
+                        if (found) setPromoTitle(found.title);
+                        setPromoFlwVerified(null);
+                        setPromoFlwUrl(null);
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white disabled:bg-slate-50"
+                    >
+                      {resolvedProduct && !activeVendorProducts.some((p) => p.id === resolvedProduct.id) && (
+                        <option value={resolvedProduct.id}>
+                          {resolvedProduct.title} ({formatNaira(resolvedProduct.priceKobo)})
+                        </option>
+                      )}
+                      {activeVendorProducts.map((p) => (
+                        <option key={`promo-p-${p.id}`} value={p.id}>
+                          {p.title} ({formatNaira(p.priceKobo)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <p className="text-xs font-medium text-slate-600 mb-2">Choose promotion plan</p>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {PROMOTION_PLANS.map((plan) => {
+                        const activePlan = selectedPlan.id === plan.id;
+                        return (
+                          <button
+                            key={plan.id}
+                            type="button"
+                            onClick={() => {
+                              setPromoPlanId(plan.id);
+                              setPromoFlwVerified(null);
+                              setPromoFlwUrl(null);
+                            }}
+                            className={`text-left rounded-xl border p-3 transition-colors ${
+                              activePlan
+                                ? 'border-[#2457D6] bg-blue-50/70'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-xs font-bold text-[#172C35]">{plan.name}</span>
+                              {plan.badge && (
+                                <span className="text-[10px] font-bold uppercase text-[#2457D6]">
+                                  {plan.badge}
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 text-base font-extrabold text-[#172C35] tabular-nums">
+                              {formatNaira(plan.budgetKobo)}
+                            </p>
+                            <p className="text-[11px] font-medium text-slate-600 tabular-nums">
+                              {plan.durationDays} days live
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-xs font-medium text-slate-600 mb-2">Payment method</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPromoPayMethod('flutterwave')}
+                        className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                          promoPayMethod === 'flutterwave'
+                            ? 'bg-[#172C35] text-white border-[#172C35]'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        <CreditCard className="w-3.5 h-3.5" /> Flutterwave / Card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPromoPayMethod('bank_transfer')}
+                        className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                          promoPayMethod === 'bank_transfer'
+                            ? 'bg-[#172C35] text-white border-[#172C35]'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        <Building2 className="w-3.5 h-3.5" /> Bank Transfer
+                      </button>
+                    </div>
+                  </div>
+
+                  {promoPayMethod === 'flutterwave' ? (
+                    <div className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[#172C35]">
+                          {selectedPlan.name} ({selectedPlan.durationDays} days)
+                        </span>
+                        <span className="font-extrabold text-[#2457D6] tabular-nums">
+                          {formatNaira(selectedPlan.budgetKobo)}
+                        </span>
+                      </div>
+
+                      {promoFlwVerified?.verified ? (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 space-y-1">
+                          <p className="font-bold inline-flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                            Flutterwave payment confirmed ({formatNaira((promoFlwVerified.amountNgn || selectedPlan.budgetNgn) * 100)})
+                          </p>
+                          <p className="text-[11px] tabular-nums">Ref: {promoPayRef}</p>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={generatingPromoFlw}
+                              onClick={() => void handleStartPromoFlw(resolvedProduct, renewingPromoId)}
+                              className="min-h-[38px] px-3.5 rounded-xl bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3] disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              {generatingPromoFlw
+                                ? 'Starting checkout...'
+                                : `Pay ${formatNaira(selectedPlan.budgetKobo)} on Flutterwave`}
+                            </button>
+                            {promoFlwUrl && (
+                              <a
+                                href={promoFlwUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="min-h-[38px] px-3.5 rounded-xl bg-[#B8E34A] text-[#172C35] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                              >
+                                Open checkout <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+                          </div>
+                          {promoFlwNote && (
+                            <p className="text-[11px] text-slate-600 leading-relaxed">{promoFlwNote}</p>
+                          )}
+                          <div className="flex gap-2 items-center">
+                            <input
+                              value={promoPayRef}
+                              onChange={(e) => {
+                                setPromoPayRef(e.target.value);
+                                setPromoFlwTxRef(e.target.value);
+                              }}
+                              placeholder="Transaction reference (tx_ref)"
+                              className="flex-1 min-w-0 min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              disabled={verifyingPromoFlw}
+                              onClick={() => void handleVerifyPromoFlw(resolvedProduct?.id)}
+                              className="min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-[#172C35] hover:bg-slate-50 whitespace-nowrap shrink-0"
+                            >
+                              {verifyingPromoFlw ? 'Checking...' : "I've paid · Verify"}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3.5 space-y-2.5 text-xs">
+                      <p className="font-semibold text-[#172C35]">
+                        Transfer {formatNaira(selectedPlan.budgetKobo)} ({selectedPlan.durationDays} days)
+                      </p>
+                      <p className="text-slate-600 leading-relaxed">
+                        Use your store name (<strong>{myStore.name}</strong>) as transfer narration, then paste your transfer reference below for admin confirmation.
+                      </p>
+                      <input
+                        value={promoPayerName}
+                        onChange={(e) => setPromoPayerName(e.target.value)}
+                        placeholder="Payer / account name (optional)"
+                        maxLength={100}
+                        className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                      />
+                      <input
+                        required
+                        minLength={4}
+                        maxLength={120}
+                        value={promoPayRef}
+                        onChange={(e) => setPromoPayRef(e.target.value)}
+                        placeholder="Transfer / session reference *"
+                        className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                      />
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Payment receipt screenshot (optional)
+                        </label>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => void handlePromoProofUpload(e)}
+                          className="block w-full text-[11px] text-slate-600"
+                        />
+                        {promoProofUrl && (
+                          <img
+                            src={promoProofUrl}
+                            alt="Uploaded payment receipt"
+                            className="mt-2 h-20 rounded-lg object-cover border border-slate-200"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={submittingPromo || verifyingPromoFlw}
+                    className="w-full min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
+                  >
+                    {submittingPromo
+                      ? 'Submitting...'
+                      : renewingPromoId
+                        ? `Renew ${selectedPlan.name} (${formatNaira(selectedPlan.budgetKobo)})`
+                        : `Submit ${selectedPlan.name} (${formatNaira(selectedPlan.budgetKobo)})`}
+                  </button>
+                </>
+              )}
+            </form>
+
+            <div className="lg:col-span-7 space-y-4">
+              {/* Real Campaign Performance Overview */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-white border border-slate-200 rounded-2xl p-3.5">
+                  <p className="text-[11px] font-medium text-slate-500">Ad views</p>
+                  <p className="mt-1 text-lg font-extrabold text-[#172C35] tabular-nums">
+                    {totalImpressions.toLocaleString('en-NG')}
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-2xl p-3.5">
+                  <p className="text-[11px] font-medium text-slate-500">Product opens</p>
+                  <p className="mt-1 text-lg font-extrabold text-[#172C35] tabular-nums">
+                    {totalProductViews.toLocaleString('en-NG')}
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-2xl p-3.5">
+                  <p className="text-[11px] font-medium text-slate-500">Sales made</p>
+                  <p className="mt-1 text-lg font-extrabold text-[#2457D6] tabular-nums">
+                    {totalAdSales.toLocaleString('en-NG')}
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-2xl p-3.5">
+                  <p className="text-[11px] font-medium text-slate-500">Sales revenue</p>
+                  <p className="mt-1 text-lg font-extrabold text-emerald-700 tabular-nums">
+                    {formatNaira(totalAdRevenueKobo)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
+                {myPromotions.length === 0 ? (
+                  <p className="p-6 text-sm text-slate-500">
+                    No promotion campaigns yet. Pick a plan starting from ₦500 (3 days) to boost a product to the top of Featured Products.
+                  </p>
+                ) : (
+                  myPromotions.map((promo) => {
+                    const effectiveStatus = getEffectivePromotionStatus(promo);
+                    const daysLeft = getPromotionDaysRemaining(promo.expiresAt);
+                    const plan = getPromotionPlanById(promo.planId);
+                    const linkedProduct = promo.productId
+                      ? myProducts.find((prod) => prod.id === promo.productId)
+                      : undefined;
+                    const canRenew = effectiveStatus === 'ended' || effectiveStatus === 'rejected';
+                    const canDelete = effectiveStatus === 'ended' || effectiveStatus === 'rejected';
+                    const unitPriceKobo = linkedProduct?.priceKobo ?? 0;
+
+                    return (
+                      <div key={promo.id} className="p-4 sm:p-5 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-[#172C35] truncate">{promo.listingTitle}</p>
+                            <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                              {plan ? `${plan.name} · ` : ''}
+                              {formatNaira(promo.budgetKobo)} · {promo.durationDays} days
+                              {promo.renewalCount ? ` · Renewed ×${promo.renewalCount}` : ''}
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                              {promo.paymentMethod === 'flutterwave' ? 'Flutterwave' : 'Bank Transfer'}
+                              {promo.paymentReference ? ` · Ref: ${promo.paymentReference}` : ''}
+                              {promo.expiresAt && effectiveStatus === 'active'
+                                ? ` · Live until ${formatDateUTC(promo.expiresAt)} (${daysLeft}d left)`
+                                : promo.expiresAt && effectiveStatus === 'ended'
+                                  ? ` · Ended ${formatDateUTC(promo.endedAt || promo.expiresAt)}`
+                                  : ''}
+                            </p>
+                          </div>
+
+                          <span
+                            className={`self-start px-2.5 py-1 rounded-md text-[11px] font-bold capitalize whitespace-nowrap shrink-0 ${
+                              effectiveStatus === 'active'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : effectiveStatus === 'pending'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : effectiveStatus === 'rejected'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {effectiveStatus === 'active'
+                              ? 'Live'
+                              : effectiveStatus === 'pending'
+                                ? 'Pending review'
+                                : effectiveStatus}
+                          </span>
+                        </div>
+
+                        {promo.rejectionReason && (
+                          <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                            Note: {promo.rejectionReason}
+                          </p>
+                        )}
+
+                        <div className="grid grid-cols-4 gap-2 rounded-xl bg-[#F5F7FA] p-2.5 text-center">
+                          <div>
+                            <p className="text-[10px] font-medium text-slate-500">Ad views</p>
+                            <p className="text-xs sm:text-sm font-bold text-[#172C35] tabular-nums">
+                              {(promo.impressionsCount || 0).toLocaleString('en-NG')}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] font-medium text-slate-500">Product opens</p>
+                            <p className="text-xs sm:text-sm font-bold text-[#172C35] tabular-nums">
+                              {(promo.productViewsCount || 0).toLocaleString('en-NG')}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] font-medium text-slate-500">Sales</p>
+                            <p className="text-xs sm:text-sm font-bold text-[#2457D6] tabular-nums">
+                              {(promo.salesCount || 0).toLocaleString('en-NG')}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] font-medium text-slate-500">Revenue</p>
+                            <p className="text-xs sm:text-sm font-bold text-emerald-700 tabular-nums">
+                              {formatNaira(promo.salesRevenueKobo || 0)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {(effectiveStatus === 'active' || canRenew || canDelete) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {(effectiveStatus === 'active' || effectiveStatus === 'ended') && linkedProduct && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLoggingSalePromoId(loggingSalePromoId === promo.id ? null : promo.id);
+                                    setLogSaleQty('1');
+                                  }}
+                                  className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-[#172C35] hover:bg-slate-50 whitespace-nowrap shrink-0"
+                                >
+                                  + Log WhatsApp / direct sale
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {canRenew && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRenewingPromoId(promo.id);
+                                    if (promo.productId) setPromoProductId(promo.productId);
+                                    setPromoTitle(promo.listingTitle);
+                                    if (promo.planId && getPromotionPlanById(promo.planId)) {
+                                      setPromoPlanId(promo.planId);
+                                    }
+                                    setPromoPayRef('');
+                                    setPromoFlwVerified(null);
+                                    setPromoFlwUrl(null);
+                                    setPromoError(null);
+                                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                                  }}
+                                  className="min-h-[34px] px-3 rounded-lg bg-[#2457D6] text-white text-xs font-semibold hover:bg-[#1B46B3] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5" /> Renew / Reactivate
+                                </button>
+                              )}
+
+                              {canDelete && (
+                                confirmDeletePromoId === promo.id ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={deletingPromoId === promo.id}
+                                      onClick={async () => {
+                                        setDeletingPromoId(promo.id);
+                                        try {
+                                          await deletePromotion(promo.id);
+                                          if (renewingPromoId === promo.id) setRenewingPromoId(null);
+                                        } finally {
+                                          setDeletingPromoId(null);
+                                          setConfirmDeletePromoId(null);
+                                        }
+                                      }}
+                                      className="min-h-[34px] px-3 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 whitespace-nowrap shrink-0"
+                                    >
+                                      {deletingPromoId === promo.id ? 'Deleting...' : 'Confirm delete'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeletePromoId(null)}
+                                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeletePromoId(promo.id)}
+                                    className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-red-700 hover:bg-red-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" /> Delete
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {loggingSalePromoId === promo.id && linkedProduct && (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-medium text-slate-700">Units sold via WhatsApp/Chat:</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={50}
+                              value={logSaleQty}
+                              onChange={(e) => setLogSaleQty(e.target.value)}
+                              className="w-16 min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
+                            />
+                            <span className="text-slate-500 tabular-nums">
+                              = {formatNaira(Math.max(1, Math.min(50, Number(logSaleQty) || 1)) * unitPriceKobo)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={savingDirectSale}
+                              onClick={async () => {
+                                const qty = Math.max(1, Math.min(50, Math.round(Number(logSaleQty) || 1)));
+                                setSavingDirectSale(true);
+                                try {
+                                  const ok = await logPromotionDirectSale(promo.id, qty, qty * unitPriceKobo);
+                                  if (ok) setLoggingSalePromoId(null);
+                                } finally {
+                                  setSavingDirectSale(false);
+                                }
+                              }}
+                              className="min-h-[34px] px-3 rounded-lg bg-[#172C35] text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                            >
+                              {savingDirectSale ? 'Saving...' : 'Save sale'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {tab === 'bluetick' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

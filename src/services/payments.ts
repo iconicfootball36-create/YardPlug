@@ -1,3 +1,6 @@
+import { PROMOTION_PLANS } from '../constants/promotionPlans';
+import type { PromotionPlanId } from '../types/marketplace';
+
 /**
  * Payment gateway client helpers for YardPlug.
  *
@@ -15,6 +18,13 @@ export interface FlutterwaveStatusResult {
   feeNgn: number;
   feeKobo: number;
   currency: 'NGN';
+  promotionPlans?: Array<{
+    id: string;
+    name: string;
+    feeNgn: number;
+    feeKobo: number;
+    durationDays: number;
+  }>;
 }
 
 export interface BlueTickFlutterwaveInitRequest {
@@ -26,21 +36,42 @@ export interface BlueTickFlutterwaveInitRequest {
   redirectUrl?: string;
 }
 
-export interface BlueTickFlutterwaveInitResult {
+export interface PromotionFlutterwaveInitRequest {
+  storeId: string;
+  storeName: string;
+  productId: string;
+  productTitle: string;
+  planId: PromotionPlanId;
+  customerEmail: string;
+  customerName: string;
+  customerPhone?: string;
+  redirectUrl?: string;
+}
+
+export interface FlutterwaveInitResult {
   configured: boolean;
   provider: 'flutterwave';
   reference: string;
   paymentUrl?: string;
   feeNgn?: number;
+  feeKobo?: number;
+  planId?: string;
+  durationDays?: number;
   currency?: 'NGN';
   message: string;
   error?: string;
 }
 
+export type BlueTickFlutterwaveInitResult = FlutterwaveInitResult;
+
 export interface FlutterwaveVerifyResult {
   configured: boolean;
   verified: boolean;
   status: string;
+  purpose?: string;
+  planId?: string;
+  productId?: string;
+  durationDays?: number;
   reference?: string;
   flwRef?: string;
   transactionId?: string;
@@ -51,11 +82,6 @@ export interface FlutterwaveVerifyResult {
   error?: string;
 }
 
-/**
- * Safely converts any error/message field returned by a server or proxy
- * (including Vercel's `{ error: { code, message } }` JSON shape) into a plain string
- * so React never crashes trying to render an object as a child.
- */
 function toErrorText(value: unknown, fallback: string): string {
   if (typeof value === 'string' && value.trim()) {
     return value.trim();
@@ -73,13 +99,27 @@ function toErrorText(value: unknown, fallback: string): string {
 }
 
 export async function getFlutterwaveStatus(): Promise<FlutterwaveStatusResult> {
+  const defaultPlans = PROMOTION_PLANS.map((p) => ({
+    id: p.id,
+    name: p.name,
+    feeNgn: p.budgetNgn,
+    feeKobo: p.budgetKobo,
+    durationDays: p.durationDays,
+  }));
   try {
     const res = await fetch('/api/payments/flutterwave/status', {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
     if (!res.ok) {
-      return { provider: 'flutterwave', configured: false, feeNgn: 1000, feeKobo: 100000, currency: 'NGN' };
+      return {
+        provider: 'flutterwave',
+        configured: false,
+        feeNgn: 1000,
+        feeKobo: 100000,
+        currency: 'NGN',
+        promotionPlans: defaultPlans,
+      };
     }
     const data = (await res.json().catch(() => null)) as Partial<FlutterwaveStatusResult> | null;
     return {
@@ -88,15 +128,21 @@ export async function getFlutterwaveStatus(): Promise<FlutterwaveStatusResult> {
       feeNgn: typeof data?.feeNgn === 'number' ? data.feeNgn : 1000,
       feeKobo: typeof data?.feeKobo === 'number' ? data.feeKobo : 100000,
       currency: 'NGN',
+      promotionPlans: Array.isArray(data?.promotionPlans) ? data.promotionPlans : defaultPlans,
     };
   } catch {
-    return { provider: 'flutterwave', configured: false, feeNgn: 1000, feeKobo: 100000, currency: 'NGN' };
+    return {
+      provider: 'flutterwave',
+      configured: false,
+      feeNgn: 1000,
+      feeKobo: 100000,
+      currency: 'NGN',
+      promotionPlans: defaultPlans,
+    };
   }
 }
 
-export async function initiateBlueTickFlutterwavePayment(
-  req: BlueTickFlutterwaveInitRequest
-): Promise<BlueTickFlutterwaveInitResult> {
+async function callFlutterwaveInitiate(payload: Record<string, unknown>): Promise<FlutterwaveInitResult> {
   try {
     const res = await fetch('/api/payments/flutterwave/initiate', {
       method: 'POST',
@@ -104,7 +150,7 @@ export async function initiateBlueTickFlutterwavePayment(
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify(req),
+      body: JSON.stringify(payload),
     });
 
     const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
@@ -130,6 +176,9 @@ export async function initiateBlueTickFlutterwavePayment(
       reference: typeof data?.reference === 'string' ? data.reference : '',
       paymentUrl: typeof data?.paymentUrl === 'string' ? data.paymentUrl : undefined,
       feeNgn: typeof data?.feeNgn === 'number' ? data.feeNgn : undefined,
+      feeKobo: typeof data?.feeKobo === 'number' ? data.feeKobo : undefined,
+      planId: typeof data?.planId === 'string' ? data.planId : undefined,
+      durationDays: typeof data?.durationDays === 'number' ? data.durationDays : undefined,
       currency: data?.currency === 'NGN' ? 'NGN' : undefined,
       message: toErrorText(data?.message, 'Flutterwave checkout ready.'),
     };
@@ -145,10 +194,31 @@ export async function initiateBlueTickFlutterwavePayment(
   }
 }
 
+export async function initiateBlueTickFlutterwavePayment(
+  req: BlueTickFlutterwaveInitRequest
+): Promise<FlutterwaveInitResult> {
+  return callFlutterwaveInitiate({
+    ...req,
+    purpose: 'blue_tick_verification',
+  });
+}
+
+export async function initiatePromotionFlutterwavePayment(
+  req: PromotionFlutterwaveInitRequest
+): Promise<FlutterwaveInitResult> {
+  return callFlutterwaveInitiate({
+    ...req,
+    purpose: 'product_promotion',
+  });
+}
+
 export async function verifyFlutterwavePayment(params: {
   transactionId?: string;
   txRef?: string;
   storeId?: string;
+  purpose?: 'blue_tick_verification' | 'product_promotion';
+  planId?: PromotionPlanId;
+  productId?: string;
 }): Promise<FlutterwaveVerifyResult> {
   const qs = new URLSearchParams();
   if (params.transactionId?.trim()) {
@@ -159,6 +229,15 @@ export async function verifyFlutterwavePayment(params: {
   }
   if (params.storeId?.trim()) {
     qs.set('store_id', params.storeId.trim());
+  }
+  if (params.purpose) {
+    qs.set('purpose', params.purpose);
+  }
+  if (params.planId) {
+    qs.set('plan_id', params.planId);
+  }
+  if (params.productId?.trim()) {
+    qs.set('product_id', params.productId.trim());
   }
 
   try {
@@ -190,6 +269,10 @@ export async function verifyFlutterwavePayment(params: {
       configured: Boolean(data?.configured),
       verified,
       status: typeof data?.status === 'string' ? data.status : 'unknown',
+      purpose: typeof data?.purpose === 'string' ? data.purpose : undefined,
+      planId: typeof data?.planId === 'string' ? data.planId : undefined,
+      productId: typeof data?.productId === 'string' ? data.productId : undefined,
+      durationDays: typeof data?.durationDays === 'number' ? data.durationDays : undefined,
       reference: typeof data?.reference === 'string' ? data.reference : undefined,
       flwRef: typeof data?.flwRef === 'string' ? data.flwRef : undefined,
       transactionId: typeof data?.transactionId === 'string' ? data.transactionId : undefined,

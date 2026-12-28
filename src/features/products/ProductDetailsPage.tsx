@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -19,6 +19,7 @@ import { ListingVisual } from '../../components/ListingVisual';
 import { PresenceBadge } from '../../components/PresenceBadge';
 import { ProductCard } from '../../components/ProductCard';
 import { VerifiedBlueTick } from '../../components/VerificationBadge';
+import { isProductActivelyPromoted } from '../../constants/promotionPlans';
 import { usePresenceMap } from '../../hooks/usePresence';
 import { categoryLabel, formatDateUTC, formatNaira } from '../../utils/format';
 import { buildWhatsAppUrl, getProductInquiryMessage } from '../../utils/whatsapp';
@@ -38,6 +39,7 @@ export const ProductDetailsPage: React.FC = () => {
     userInterests,
     toggleFollowStore,
     startOrOpenConversation,
+    trackPromotionProductView,
     profile,
     pushToast,
   } = useMarketplace();
@@ -46,6 +48,7 @@ export const ProductDetailsPage: React.FC = () => {
   const productStore = product ? stores.find((s) => s.id === product.storeId) ?? null : null;
   const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));
   const isVerifiedVendor = product ? verifiedStoreIds.has(product.storeId) : false;
+  const isPromoted = product ? isProductActivelyPromoted(product) : false;
   const { presenceMap, nowMs } = usePresenceMap([product?.ownerUid]);
   const [qty, setQty] = useState(1);
   const [activeImg, setActiveImg] = useState(0);
@@ -53,6 +56,12 @@ export const ProductDetailsPage: React.FC = () => {
   const [reviewComment, setReviewComment] = useState('');
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState('');
+
+  useEffect(() => {
+    if (product && isPromoted && product.activePromotionId) {
+      trackPromotionProductView(product.activePromotionId, product.ownerUid);
+    }
+  }, [isPromoted, product, trackPromotionProductView]);
 
   if (!product) {
     return (
@@ -222,9 +231,16 @@ export const ProductDetailsPage: React.FC = () => {
         <div className="lg:col-span-5">
           <div className="bg-white border border-slate-200 rounded-3xl p-6 space-y-5 lg:sticky lg:top-24">
             <div>
-              <p className="text-xs font-medium text-slate-500">
-                {categoryLabel(product.category)} · {product.stock > 0 ? `${product.stock} in stock` : 'Out of stock'}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {isPromoted && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#172C35] text-[#B8E34A] text-[10px] font-bold uppercase tracking-wide">
+                    Promoted
+                  </span>
+                )}
+                <p className="text-xs font-medium text-slate-500">
+                  {categoryLabel(product.category)} · {product.stock > 0 ? `${product.stock} in stock` : 'Out of stock'}
+                </p>
+              </div>
               <h1 className="mt-1.5 text-2xl font-extrabold text-[#172C35] leading-snug">
                 {product.title}
               </h1>

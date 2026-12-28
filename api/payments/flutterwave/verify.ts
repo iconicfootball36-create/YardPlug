@@ -9,6 +9,15 @@ interface ApiRes {
 }
 
 const BLUE_TICK_FEE_NGN = 1000;
+const PROMOTION_PLANS_SERVER: Record<
+  string,
+  { id: string; name: string; feeNgn: number; feeKobo: number; durationDays: number }
+> = {
+  promo_3d: { id: 'promo_3d', name: 'Starter Boost', feeNgn: 500, feeKobo: 50000, durationDays: 3 },
+  promo_7d: { id: 'promo_7d', name: 'Weekly Spotlight', feeNgn: 1000, feeKobo: 100000, durationDays: 7 },
+  promo_14d: { id: 'promo_14d', name: 'Campus Push', feeNgn: 2000, feeKobo: 200000, durationDays: 14 },
+  promo_30d: { id: 'promo_30d', name: 'Monthly Showcase', feeNgn: 4000, feeKobo: 400000, durationDays: 30 },
+};
 const FLW_API_BASE = 'https://api.flutterwave.com/v3';
 
 function getSecretKey(): string {
@@ -56,6 +65,9 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
   const transactionId = getQueryParam(req, 'transaction_id');
   const txRef = getQueryParam(req, 'tx_ref');
   const storeId = getQueryParam(req, 'store_id');
+  const requestedPurpose = getQueryParam(req, 'purpose');
+  const requestedPlanId = getQueryParam(req, 'plan_id');
+  const requestedProductId = getQueryParam(req, 'product_id');
 
   if (!transactionId && !txRef) {
     res.status(400).json({ error: 'Provide either transaction_id or tx_ref to verify payment.' });
@@ -94,7 +106,13 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
         amount?: number;
         currency?: string;
         customer?: { name?: string };
-        meta?: { storeId?: string };
+        meta?: {
+          storeId?: string;
+          purpose?: string;
+          planId?: string;
+          productId?: string;
+          durationDays?: string | number;
+        };
       };
     } | null;
 
@@ -131,17 +149,44 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
     const currency = String(tx.currency || '').toUpperCase();
     const txStatus = String(tx.status || '').toLowerCase();
     const returnedTxRef = String(tx.tx_ref || '');
+    const txPurpose =
+      tx.meta?.purpose ||
+      (returnedTxRef.startsWith('YP-PR-') ? 'product_promotion' : 'blue_tick_verification');
+    const resolvedPurpose = requestedPurpose || txPurpose;
+    const isPromoTx = resolvedPurpose === 'product_promotion';
+    const metaPlanId = tx.meta?.planId ? String(tx.meta.planId) : '';
+    const activePlanId = requestedPlanId || metaPlanId;
+    const resolvedPlan = activePlanId ? PROMOTION_PLANS_SERVER[activePlanId] : undefined;
+    const requiredAmountNgn = isPromoTx ? resolvedPlan?.feeNgn ?? 500 : BLUE_TICK_FEE_NGN;
+
     const refMatches = !txRef || returnedTxRef === txRef;
     const storeMatches = !storeId || !tx.meta?.storeId || String(tx.meta.storeId) === storeId;
-    const amountValid = currency === 'NGN' && amountNgn >= BLUE_TICK_FEE_NGN;
-    const verified = txStatus === 'successful' && refMatches && storeMatches && amountValid;
+    const purposeMatches = !requestedPurpose || txPurpose === requestedPurpose;
+    const planMatches = !requestedPlanId || !metaPlanId || metaPlanId === requestedPlanId;
+    const productMatches =
+      !requestedProductId || !tx.meta?.productId || String(tx.meta.productId) === requestedProductId;
+    const amountValid = currency === 'NGN' && amountNgn >= requiredAmountNgn;
+    const verified =
+      txStatus === 'successful' &&
+      refMatches &&
+      storeMatches &&
+      purposeMatches &&
+      planMatches &&
+      productMatches &&
+      amountValid;
 
     let message = 'Payment verified with Flutterwave.';
     if (!verified) {
       if (txStatus !== 'successful') {
         message = `Flutterwave reports this payment is currently "${txStatus || 'pending'}".`;
+      } else if (!purposeMatches) {
+        message = 'This transaction was created for a different payment type.';
+      } else if (!planMatches) {
+        message = 'This transaction was paid for a different promotion plan.';
+      } else if (!productMatches) {
+        message = 'This transaction belongs to a different product listing.';
       } else if (!amountValid) {
-        message = `Payment amount (${currency} ${amountNgn}) does not meet the required ₦${BLUE_TICK_FEE_NGN.toLocaleString('en-NG')} fee.`;
+        message = `Payment amount (${currency} ${amountNgn}) does not meet the required ₦${requiredAmountNgn.toLocaleString('en-NG')} fee.`;
       } else if (!refMatches) {
         message = 'Transaction reference does not match your checkout session.';
       } else if (!storeMatches) {
@@ -153,6 +198,11 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
       configured: true,
       verified,
       status: txStatus || 'unknown',
+      purpose: txPurpose,
+      planId: metaPlanId || resolvedPlan?.id,
+      productId: tx.meta?.productId ? String(tx.meta.productId) : undefined,
+      durationDays:
+        resolvedPlan?.durationDays ?? (tx.meta?.durationDays ? Number(tx.meta.durationDays) : undefined),
       reference: returnedTxRef,
       flwRef: tx.flw_ref ? String(tx.flw_ref) : undefined,
       transactionId: tx.id !== undefined ? String(tx.id) : undefined,

@@ -22,6 +22,7 @@ import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { ServiceCard } from '../../components/ServiceCard';
 import { VerifiedBlueTick } from '../../components/VerificationBadge';
 import { HERO_IMAGE } from '../../data/catalogSeed';
+import { isProductActivelyPromoted } from '../../constants/promotionPlans';
 import { CategorySlug } from '../../types/marketplace';
 import { getGreeting } from '../../utils/format';
 
@@ -50,7 +51,16 @@ export const HomePage: React.FC = () => {
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
 
-  const activeProducts = products.filter((p) => p.status === 'active').slice(0, 4);
+  const sortedActiveProducts = products
+    .filter((p) => p.status === 'active')
+    .sort((a, b) => {
+      const aPromoted = isProductActivelyPromoted(a) ? 1 : 0;
+      const bPromoted = isProductActivelyPromoted(b) ? 1 : 0;
+      if (aPromoted !== bPromoted) return bPromoted - aPromoted;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  const promotedCount = sortedActiveProducts.filter((p) => isProductActivelyPromoted(p)).length;
+  const activeProducts = sortedActiveProducts.slice(0, Math.max(4, Math.min(8, promotedCount + 4)));
   const activeServices = services.filter((s) => s.status === 'active').slice(0, 3);
   const featuredStores = stores.filter((s) => s.status === 'active').slice(0, 6);
   const verifiedStoreIds = new Set(stores.filter((s) => s.verified).map((s) => s.id));

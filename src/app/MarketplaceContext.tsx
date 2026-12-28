@@ -14,9 +14,11 @@ import {
   Timestamp,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -27,6 +29,12 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  MIN_PROMOTION_BUDGET_KOBO,
+  MIN_PROMOTION_DAYS,
+  getPromotionPlanById,
+  isProductActivelyPromoted,
+} from '../constants/promotionPlans';
 import { INITIAL_CATEGORIES } from '../data/catalogSeed';
 import {
   OperationType,
@@ -74,6 +82,9 @@ import {
   PaymentStatus,
   Product,
   Promotion,
+  PromotionPaymentMethod,
+  PromotionPaymentStatus,
+  PromotionPlanId,
   PromotionStatus,
   Report,
   Review,
@@ -303,8 +314,36 @@ interface MarketplaceContextValue {
 
   // YardPlug Promote
   promotions: Promotion[];
-  submitPromotion: (input: { listingTitle: string; budgetKobo: number; durationDays: number }) => Promise<boolean>;
+  submitPromotion: (input: {
+    productId: string;
+    listingTitle: string;
+    planId?: PromotionPlanId;
+    budgetKobo: number;
+    durationDays: number;
+    paymentMethod: PromotionPaymentMethod;
+    paymentStatus: PromotionPaymentStatus;
+    paymentReference: string;
+    flwTransactionId?: string;
+    payerName?: string;
+    proofImageUrl?: string;
+  }) => Promise<boolean>;
+  renewPromotion: (
+    promoId: string,
+    input: {
+      planId: PromotionPlanId;
+      paymentMethod: PromotionPaymentMethod;
+      paymentStatus: PromotionPaymentStatus;
+      paymentReference: string;
+      flwTransactionId?: string;
+      payerName?: string;
+      proofImageUrl?: string;
+    }
+  ) => Promise<boolean>;
+  deletePromotion: (promoId: string) => Promise<boolean>;
   updatePromotionStatus: (promoId: string, status: PromotionStatus, rejectionReason?: string) => Promise<void>;
+  trackPromotionImpression: (promotionId: string, ownerUid?: string) => void;
+  trackPromotionProductView: (promotionId: string, ownerUid?: string) => void;
+  logPromotionDirectSale: (promoId: string, quantity: number, revenueKobo: number) => Promise<boolean>;
 
   // Hybrid Marketplace: Listing Packages & Checkout Waitlist
   listingPackages: ListingPackage[];
@@ -1042,6 +1081,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           return {
             ...(data as unknown as Product),
             id: d.id,
+            promotedUntil: data.promotedUntil ? toIsoString(data.promotedUntil) : undefined,
+            activePromotionId: data.activePromotionId ? String(data.activePromotionId) : undefined,
             createdAt: toIsoString(data.createdAt),
             updatedAt: toIsoString(data.updatedAt),
           };
@@ -1170,11 +1211,35 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               storeId: String(data.storeId || ''),
               vendorUid: String(data.vendorUid || ''),
               storeName: String(data.storeName || ''),
+              productId: data.productId ? String(data.productId) : undefined,
+              listingType: (data.listingType as 'product' | 'service') || 'product',
               listingTitle: String(data.listingTitle || ''),
+              planId: data.planId ? (String(data.planId) as PromotionPlanId) : undefined,
               budgetKobo: Number(data.budgetKobo || 0),
-              durationDays: Number(data.durationDays || 7),
+              durationDays: Number(data.durationDays || MIN_PROMOTION_DAYS),
+              paymentMethod: data.paymentMethod
+                ? (String(data.paymentMethod) as PromotionPaymentMethod)
+                : undefined,
+              paymentStatus: data.paymentStatus
+                ? (String(data.paymentStatus) as PromotionPaymentStatus)
+                : undefined,
+              paymentReference: data.paymentReference ? String(data.paymentReference) : undefined,
+              flwTransactionId: data.flwTransactionId ? String(data.flwTransactionId) : undefined,
+              payerName: data.payerName ? String(data.payerName) : undefined,
+              proofImageUrl: data.proofImageUrl ? String(data.proofImageUrl) : undefined,
               status: (data.status as PromotionStatus) || 'pending',
+              startsAt: data.startsAt ? toIsoString(data.startsAt) : undefined,
+              expiresAt: data.expiresAt ? toIsoString(data.expiresAt) : undefined,
+              endedAt: data.endedAt ? toIsoString(data.endedAt) : undefined,
+              approvedAt: data.approvedAt ? toIsoString(data.approvedAt) : undefined,
+              approvedBy: data.approvedBy ? String(data.approvedBy) : undefined,
               rejectionReason: data.rejectionReason ? String(data.rejectionReason) : undefined,
+              impressionsCount: Number(data.impressionsCount || 0),
+              productViewsCount: Number(data.productViewsCount || 0),
+              salesCount: Number(data.salesCount || 0),
+              salesRevenueKobo: Number(data.salesRevenueKobo || 0),
+              renewalCount: Number(data.renewalCount || 0),
+              lastRenewedAt: data.lastRenewedAt ? toIsoString(data.lastRenewedAt) : undefined,
               createdAt: toIsoString(data.createdAt),
               updatedAt: toIsoString(data.updatedAt),
             };
@@ -1600,6 +1665,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           return {
             ...(data as unknown as Product),
             id: d.id,
+            promotedUntil: data.promotedUntil ? toIsoString(data.promotedUntil) : undefined,
+            activePromotionId: data.activePromotionId ? String(data.activePromotionId) : undefined,
             createdAt: toIsoString(data.createdAt),
             updatedAt: toIsoString(data.updatedAt),
           };
@@ -2238,8 +2305,46 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       }
 
+      const cartSnapshot = [...cart];
       setOrders((prev) => [order, ...prev.filter((o) => o.id !== id)]);
       setCart([]);
+
+      // Attribute order sales to actively promoted products in cart
+      if (cartSnapshot.length > 0) {
+        const promoSalesMap = new Map<string, { qty: number; revenueKobo: number }>();
+        for (const item of cartSnapshot) {
+          const prod = products.find((p) => p.id === item.productId);
+          if (prod && prod.activePromotionId && isProductActivelyPromoted(prod)) {
+            const existing = promoSalesMap.get(prod.activePromotionId) || { qty: 0, revenueKobo: 0 };
+            promoSalesMap.set(prod.activePromotionId, {
+              qty: existing.qty + Math.max(1, item.quantity),
+              revenueKobo: existing.revenueKobo + Math.max(0, item.priceKobo * item.quantity),
+            });
+          }
+        }
+        if (promoSalesMap.size > 0) {
+          if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
+            promoSalesMap.forEach((delta, promoId) => {
+              void updateDoc(doc(db, 'promotions', promoId), {
+                salesCount: increment(delta.qty),
+                salesRevenueKobo: increment(delta.revenueKobo),
+              }).catch(() => {});
+            });
+          } else {
+            setPromotions((prev) =>
+              prev.map((p) => {
+                const delta = promoSalesMap.get(p.id);
+                if (!delta) return p;
+                return {
+                  ...p,
+                  salesCount: (p.salesCount || 0) + delta.qty,
+                  salesRevenueKobo: (p.salesRevenueKobo || 0) + delta.revenueKobo,
+                };
+              })
+            );
+          }
+        }
+      }
 
       // Guarantee vendor receives notification in local state as well
       const vendorNotif: AppNotification = {
@@ -2287,7 +2392,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
       return order;
     },
-    [firebaseUser, isDemoMode, profile, pushToast]
+    [cart, firebaseUser, isDemoMode, products, profile, pushToast]
   );
 
   const verifyPaymentSimulation = useCallback(
@@ -4921,8 +5026,69 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   // YardPlug Promote
+  const expiredPromoSyncedRef = useRef<Set<string>>(new Set());
+  const trackedPromoImpressionsRef = useRef<Set<string>>(new Set());
+  const trackedPromoViewsRef = useRef<Set<string>>(new Set());
+
+  // Opportunistically mark elapsed active promotions owned by this vendor as 'ended' and clear product boost
+  useEffect(() => {
+    if (!authReady || !firebaseUser || isDemoMode) return;
+    const nowMs = Date.now();
+    const expiredOwned = promotions.filter(
+      (p) =>
+        p.vendorUid === firebaseUser.uid &&
+        p.status === 'active' &&
+        Boolean(p.expiresAt) &&
+        Date.parse(p.expiresAt!) <= nowMs &&
+        !expiredPromoSyncedRef.current.has(p.id)
+    );
+    if (expiredOwned.length === 0) return;
+
+    expiredOwned.forEach((promo) => {
+      expiredPromoSyncedRef.current.add(promo.id);
+      const runCleanup = async () => {
+        try {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'promotions', promo.id), {
+            status: 'ended',
+            endedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (promo.productId) {
+            const linkedProduct = products.find((prod) => prod.id === promo.productId);
+            if (linkedProduct && (!linkedProduct.activePromotionId || linkedProduct.activePromotionId === promo.id)) {
+              batch.update(doc(db, 'products', promo.productId), {
+                isSponsored: false,
+                promotedUntil: deleteField(),
+                activePromotionId: deleteField(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+          await batch.commit();
+        } catch (err) {
+          console.warn('Could not sync expired promotion state:', err);
+          expiredPromoSyncedRef.current.delete(promo.id);
+        }
+      };
+      void runCleanup();
+    });
+  }, [authReady, firebaseUser, isDemoMode, products, promotions]);
+
   const submitPromotion = useCallback(
-    async (input: { listingTitle: string; budgetKobo: number; durationDays: number }): Promise<boolean> => {
+    async (input: {
+      productId: string;
+      listingTitle: string;
+      planId?: PromotionPlanId;
+      budgetKobo: number;
+      durationDays: number;
+      paymentMethod: PromotionPaymentMethod;
+      paymentStatus: PromotionPaymentStatus;
+      paymentReference: string;
+      flwTransactionId?: string;
+      payerName?: string;
+      proofImageUrl?: string;
+    }): Promise<boolean> => {
       if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
         pushToast('Active verified store required', 'Only approved, active stores can promote listings.', 'warning');
         return false;
@@ -4939,9 +5105,27 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return false;
       }
 
+      const cleanProductId = input.productId.trim();
+      if (!cleanProductId) {
+        pushToast('Select a product', 'Choose the product you want to promote.', 'error');
+        return false;
+      }
       const cleanTitle = input.listingTitle.trim().slice(0, 120);
       if (cleanTitle.length < 2) {
-        pushToast('Select a listing', 'Choose or enter a listing title (at least 2 characters).', 'error');
+        pushToast('Select a listing', 'Choose a product title (at least 2 characters).', 'error');
+        return false;
+      }
+
+      const plan = getPromotionPlanById(input.planId);
+      const budgetKobo = plan
+        ? plan.budgetKobo
+        : Math.max(MIN_PROMOTION_BUDGET_KOBO, Math.min(500000000, Math.round(input.budgetKobo)));
+      const durationDays = plan
+        ? plan.durationDays
+        : Math.max(MIN_PROMOTION_DAYS, Math.min(365, Math.round(input.durationDays)));
+      const cleanRef = input.paymentReference.trim().slice(0, 120);
+      if (cleanRef.length < 4) {
+        pushToast('Payment reference required', 'Complete payment or enter your transfer reference.', 'error');
         return false;
       }
 
@@ -4952,27 +5136,56 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         storeId: myStore.id,
         vendorUid: profile.uid,
         storeName: myStore.name.trim().slice(0, 100),
+        productId: cleanProductId,
+        listingType: 'product',
         listingTitle: cleanTitle,
-        budgetKobo: Math.max(0, Math.min(500000000, Math.round(input.budgetKobo))),
-        durationDays: Math.max(1, Math.min(365, Math.round(input.durationDays))),
+        planId: plan?.id || input.planId,
+        budgetKobo,
+        durationDays,
+        paymentMethod: input.paymentMethod,
+        paymentStatus: input.paymentStatus,
+        paymentReference: cleanRef,
+        flwTransactionId: input.flwTransactionId?.trim().slice(0, 64) || undefined,
+        payerName: input.payerName?.trim().slice(0, 100) || undefined,
+        proofImageUrl: input.proofImageUrl || undefined,
         status: 'pending',
+        impressionsCount: 0,
+        productViewsCount: 0,
+        salesCount: 0,
+        salesRevenueKobo: 0,
+        renewalCount: 0,
         createdAt: now,
         updatedAt: now,
       };
       if (firebaseUser && !isDemoMode) {
         try {
-          await setDoc(doc(db, 'promotions', id), {
+          const docPayload: Record<string, unknown> = {
             id,
             storeId: myStore.id,
             vendorUid: firebaseUser.uid,
             storeName: promo.storeName,
+            productId: cleanProductId,
+            listingType: 'product',
             listingTitle: promo.listingTitle,
-            budgetKobo: promo.budgetKobo,
-            durationDays: promo.durationDays,
+            budgetKobo,
+            durationDays,
+            paymentMethod: input.paymentMethod,
+            paymentStatus: input.paymentStatus,
+            paymentReference: cleanRef,
             status: 'pending',
+            impressionsCount: 0,
+            productViewsCount: 0,
+            salesCount: 0,
+            salesRevenueKobo: 0,
+            renewalCount: 0,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (promo.planId) docPayload.planId = promo.planId;
+          if (promo.flwTransactionId) docPayload.flwTransactionId = promo.flwTransactionId;
+          if (promo.payerName) docPayload.payerName = promo.payerName;
+          if (promo.proofImageUrl) docPayload.proofImageUrl = promo.proofImageUrl;
+          await setDoc(doc(db, 'promotions', id), docPayload);
         } catch (err) {
           console.warn('Failed to submit promotion:', err);
           pushToast(
@@ -4993,68 +5206,397 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             category: 'promotions',
             title: 'Promotion submitted for review',
             body: `"${promo.listingTitle}" is pending admin review in YardPlug Promote.`,
-            actionUrl: '/sell',
+            actionUrl: '/sell?tab=promote',
             read: false,
             createdAt: now,
           },
           ...prev,
         ]);
       }
-      pushToast('Promotion submitted', 'Awaiting YardPlug admin review.', 'success');
+      pushToast('Promotion submitted', 'Payment recorded — awaiting YardPlug admin approval to go live.', 'success');
       return true;
     },
     [firebaseUser, isDemoMode, myStore, profile, pushToast]
+  );
+
+  const renewPromotion = useCallback(
+    async (
+      promoId: string,
+      input: {
+        planId: PromotionPlanId;
+        paymentMethod: PromotionPaymentMethod;
+        paymentStatus: PromotionPaymentStatus;
+        paymentReference: string;
+        flwTransactionId?: string;
+        payerName?: string;
+        proofImageUrl?: string;
+      }
+    ): Promise<boolean> => {
+      const target = promotions.find((p) => p.id === promoId);
+      if (!target || !profile || target.vendorUid !== profile.uid) return false;
+      const plan = getPromotionPlanById(input.planId);
+      if (!plan) {
+        pushToast('Invalid plan', 'Choose a promotion plan starting from ₦500.', 'error');
+        return false;
+      }
+      const cleanRef = input.paymentReference.trim().slice(0, 120);
+      if (cleanRef.length < 4) {
+        pushToast('Payment reference required', 'Complete payment or enter your transfer reference.', 'error');
+        return false;
+      }
+
+      const nextRenewalCount = (target.renewalCount || 0) + 1;
+      const now = new Date().toISOString();
+      if (firebaseUser && !isDemoMode) {
+        try {
+          const patch: Record<string, unknown> = {
+            planId: plan.id,
+            budgetKobo: plan.budgetKobo,
+            durationDays: plan.durationDays,
+            paymentMethod: input.paymentMethod,
+            paymentStatus: input.paymentStatus,
+            paymentReference: cleanRef,
+            status: 'pending',
+            rejectionReason: '',
+            renewalCount: nextRenewalCount,
+            lastRenewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (input.flwTransactionId?.trim()) patch.flwTransactionId = input.flwTransactionId.trim().slice(0, 64);
+          if (input.payerName?.trim()) patch.payerName = input.payerName.trim().slice(0, 100);
+          if (input.proofImageUrl) patch.proofImageUrl = input.proofImageUrl;
+          await updateDoc(doc(db, 'promotions', promoId), patch);
+        } catch (err) {
+          pushToast('Could not renew promotion', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return false;
+        }
+      }
+
+      setPromotions((prev) =>
+        prev.map((p) =>
+          p.id === promoId
+            ? {
+                ...p,
+                planId: plan.id,
+                budgetKobo: plan.budgetKobo,
+                durationDays: plan.durationDays,
+                paymentMethod: input.paymentMethod,
+                paymentStatus: input.paymentStatus,
+                paymentReference: cleanRef,
+                flwTransactionId: input.flwTransactionId?.trim() || p.flwTransactionId,
+                payerName: input.payerName?.trim() || p.payerName,
+                proofImageUrl: input.proofImageUrl || p.proofImageUrl,
+                status: 'pending',
+                rejectionReason: '',
+                renewalCount: nextRenewalCount,
+                lastRenewedAt: now,
+                updatedAt: now,
+              }
+            : p
+        )
+      );
+      pushToast('Renewal submitted', 'Your renewed campaign is awaiting admin approval to go live again.', 'success');
+      return true;
+    },
+    [firebaseUser, isDemoMode, profile, promotions, pushToast]
+  );
+
+  const deletePromotion = useCallback(
+    async (promoId: string): Promise<boolean> => {
+      const target = promotions.find((p) => p.id === promoId);
+      if (!target) return false;
+      const isOwner = Boolean(profile && target.vendorUid === profile.uid);
+      if (!isAdminFlag && !isOwner) return false;
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          batch.delete(doc(db, 'promotions', promoId));
+          if (target.productId) {
+            const linkedProduct = products.find((prod) => prod.id === target.productId);
+            if (linkedProduct && linkedProduct.activePromotionId === promoId) {
+              batch.update(doc(db, 'products', target.productId), {
+                isSponsored: false,
+                promotedUntil: deleteField(),
+                activePromotionId: deleteField(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+          await batch.commit();
+        } catch (err) {
+          pushToast('Could not delete campaign', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return false;
+        }
+      }
+
+      setPromotions((prev) => prev.filter((p) => p.id !== promoId));
+      if (target.productId) {
+        const clearProd = (prod: Product): Product =>
+          prod.id === target.productId && prod.activePromotionId === promoId
+            ? { ...prod, isSponsored: false, promotedUntil: undefined, activePromotionId: undefined }
+            : prod;
+        publicProductsRef.current = publicProductsRef.current.map(clearProd);
+        ownedProductsRef.current = ownedProductsRef.current.map(clearProd);
+        syncProductsFromRefs();
+      }
+      pushToast('Campaign deleted', `"${target.listingTitle}" campaign has been removed.`, 'info');
+      return true;
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, products, profile, promotions, pushToast, syncProductsFromRefs]
   );
 
   const updatePromotionStatus = useCallback(
     async (promoId: string, status: PromotionStatus, rejectionReason?: string) => {
       if (!isAdminFlag) return;
       const targetPromo = promotions.find((p) => p.id === promoId);
-      const now = new Date().toISOString();
-      if (firebaseUser && !isDemoMode) {
-        await updateDoc(doc(db, 'promotions', promoId), {
-          status,
-          rejectionReason: (rejectionReason || '').slice(0, 300),
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
+      if (!targetPromo) return;
+      // Admin approval automatically launches the campaign 'active' (live) for the paid duration
+      const nextStatus: PromotionStatus = status === 'approved' ? 'active' : status;
+      const nowDate = new Date();
+      const nowIso = nowDate.toISOString();
+      const durationDays = Math.max(MIN_PROMOTION_DAYS, Number(targetPromo.durationDays || MIN_PROMOTION_DAYS));
+      const expiresDate = new Date(nowDate.getTime() + durationDays * 86_400_000);
+      const expiresIso = expiresDate.toISOString();
 
-        if (targetPromo?.vendorUid) {
-          const notifId = createSafeId('notif');
-          await setDoc(doc(db, 'notifications', notifId), {
-            id: notifId,
-            userId: targetPromo.vendorUid,
-            type: `promo_${status}`.slice(0, 64),
-            category: 'updates',
-            title: `Promotion ${status}: ${targetPromo.listingTitle}`.slice(0, 120),
-            body: (rejectionReason
-              ? `Your promotion update: ${rejectionReason}`
-              : `Your promotion for "${targetPromo.listingTitle}" is now marked as ${status}.`).slice(0, 300),
-            actionUrl: '/sell?tab=promote',
-            sourceEventId: `promo_${promoId}_${status}_${notifId.slice(-6)}`.slice(0, 160),
-            read: false,
+      if (firebaseUser && !isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          const promoPatch: Record<string, unknown> = {
+            status: nextStatus,
+            rejectionReason: (rejectionReason || '').slice(0, 300),
+            updatedAt: serverTimestamp(),
+          };
+          if (nextStatus === 'active') {
+            promoPatch.paymentStatus = 'verified';
+            promoPatch.startsAt = Timestamp.fromDate(nowDate);
+            promoPatch.expiresAt = Timestamp.fromDate(expiresDate);
+            promoPatch.approvedAt = serverTimestamp();
+            promoPatch.approvedBy = firebaseUser.uid;
+          } else if (nextStatus === 'ended') {
+            promoPatch.endedAt = serverTimestamp();
+          }
+          batch.update(doc(db, 'promotions', promoId), promoPatch);
+
+          if (targetPromo.productId) {
+            const productRef = doc(db, 'products', targetPromo.productId);
+            if (nextStatus === 'active') {
+              batch.update(productRef, {
+                isSponsored: true,
+                promotedUntil: Timestamp.fromDate(expiresDate),
+                activePromotionId: promoId,
+                updatedAt: serverTimestamp(),
+              });
+            } else if (nextStatus === 'ended' || nextStatus === 'rejected') {
+              const linked = products.find((prod) => prod.id === targetPromo.productId);
+              if (!linked || !linked.activePromotionId || linked.activePromotionId === promoId) {
+                batch.update(productRef, {
+                  isSponsored: false,
+                  promotedUntil: deleteField(),
+                  activePromotionId: deleteField(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+          }
+
+          if (targetPromo.vendorUid) {
+            const notifId = createSafeId('notif');
+            batch.set(doc(db, 'notifications', notifId), {
+              id: notifId,
+              userId: targetPromo.vendorUid,
+              type: `promo_${nextStatus}`.slice(0, 64),
+              category: 'promotions',
+              title: (nextStatus === 'active'
+                ? `Promotion Live: ${targetPromo.listingTitle}`
+                : `Promotion ${nextStatus}: ${targetPromo.listingTitle}`
+              ).slice(0, 120),
+              body: (rejectionReason
+                ? `Promotion update: ${rejectionReason}`
+                : nextStatus === 'active'
+                  ? `"${targetPromo.listingTitle}" is now live at the top of Featured Products for ${durationDays} days.`
+                  : nextStatus === 'ended'
+                    ? `Your promotion for "${targetPromo.listingTitle}" has ended. Renew anytime.`
+                    : `Your promotion for "${targetPromo.listingTitle}" was marked as ${nextStatus}.`
+              ).slice(0, 300),
+              actionUrl: '/sell?tab=promote',
+              sourceEventId: `promo_${promoId}_${nextStatus}_${notifId.slice(-6)}`.slice(0, 160),
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          const logId = createSafeId('log');
+          batch.set(doc(db, 'adminAuditLogs', logId), {
+            id: logId,
+            adminUid: firebaseUser.uid,
+            action: `Set promotion status to ${nextStatus}`,
+            targetPath: `promotions/${promoId}`,
+            note: (rejectionReason || `${durationDays} days`).slice(0, 300),
             createdAt: serverTimestamp(),
-          }).catch((err) => {
-            console.warn('Could not create promotion notification:', err);
           });
+
+          await batch.commit();
+        } catch (err) {
+          pushToast('Could not update promotion', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return;
         }
       }
+
       setPromotions((prev) =>
-        prev.map((p) => (p.id === promoId ? { ...p, status, rejectionReason, updatedAt: now } : p))
+        prev.map((p) =>
+          p.id === promoId
+            ? {
+                ...p,
+                status: nextStatus,
+                paymentStatus: nextStatus === 'active' ? 'verified' : p.paymentStatus,
+                startsAt: nextStatus === 'active' ? nowIso : p.startsAt,
+                expiresAt: nextStatus === 'active' ? expiresIso : p.expiresAt,
+                endedAt: nextStatus === 'ended' ? nowIso : p.endedAt,
+                approvedAt: nextStatus === 'active' ? nowIso : p.approvedAt,
+                approvedBy: nextStatus === 'active' ? profile?.uid : p.approvedBy,
+                rejectionReason,
+                updatedAt: nowIso,
+              }
+            : p
+        )
       );
+
+      if (targetPromo.productId) {
+        const updateProd = (prod: Product): Product => {
+          if (prod.id !== targetPromo.productId) return prod;
+          if (nextStatus === 'active') {
+            return { ...prod, isSponsored: true, promotedUntil: expiresIso, activePromotionId: promoId, updatedAt: nowIso };
+          }
+          if (!prod.activePromotionId || prod.activePromotionId === promoId) {
+            return { ...prod, isSponsored: false, promotedUntil: undefined, activePromotionId: undefined, updatedAt: nowIso };
+          }
+          return prod;
+        };
+        publicProductsRef.current = publicProductsRef.current.map(updateProd);
+        ownedProductsRef.current = ownedProductsRef.current.map(updateProd);
+        syncProductsFromRefs();
+      }
+
       setAuditLogs((prev) => [
         {
           id: createSafeId('log'),
           adminUid: profile?.uid || 'admin',
-          action: `Set promotion status to ${status}`,
+          action: `Set promotion status to ${nextStatus}`,
           targetPath: `promotions/${promoId}`,
           note: rejectionReason,
-          createdAt: now,
+          createdAt: nowIso,
         },
         ...prev,
       ]);
-      pushToast('Promotion updated', `Status set to ${status}.`, 'success');
+      pushToast(
+        nextStatus === 'active' ? 'Promotion is Live!' : 'Promotion updated',
+        nextStatus === 'active'
+          ? `"${targetPromo.listingTitle}" is now boosted to Featured Products for ${durationDays} days.`
+          : `Status set to ${nextStatus}.`,
+        'success'
+      );
     },
-    [firebaseUser, isAdminFlag, isDemoMode, profile?.uid, promotions, pushToast]
+    [firebaseUser, isAdminFlag, isDemoMode, products, profile?.uid, promotions, pushToast, syncProductsFromRefs]
+  );
+
+  const trackPromotionImpression = useCallback(
+    (promotionId: string, ownerUid?: string) => {
+      if (!promotionId) return;
+      if (ownerUid && (firebaseUser?.uid === ownerUid || profile?.uid === ownerUid)) return;
+      if (trackedPromoImpressionsRef.current.has(promotionId)) return;
+      try {
+        const key = `yp_promo_imp_${promotionId}`;
+        if (window.sessionStorage.getItem(key)) {
+          trackedPromoImpressionsRef.current.add(promotionId);
+          return;
+        }
+        window.sessionStorage.setItem(key, '1');
+      } catch {
+        // ignore storage restrictions
+      }
+      trackedPromoImpressionsRef.current.add(promotionId);
+
+      if (firebaseUser && !isDemoMode) {
+        void updateDoc(doc(db, 'promotions', promotionId), {
+          impressionsCount: increment(1),
+        }).catch(() => {});
+      } else {
+        setPromotions((prev) =>
+          prev.map((p) => (p.id === promotionId ? { ...p, impressionsCount: (p.impressionsCount || 0) + 1 } : p))
+        );
+      }
+    },
+    [firebaseUser, isDemoMode, profile?.uid]
+  );
+
+  const trackPromotionProductView = useCallback(
+    (promotionId: string, ownerUid?: string) => {
+      if (!promotionId) return;
+      if (ownerUid && (firebaseUser?.uid === ownerUid || profile?.uid === ownerUid)) return;
+      if (trackedPromoViewsRef.current.has(promotionId)) return;
+      try {
+        const key = `yp_promo_view_${promotionId}`;
+        if (window.sessionStorage.getItem(key)) {
+          trackedPromoViewsRef.current.add(promotionId);
+          return;
+        }
+        window.sessionStorage.setItem(key, '1');
+      } catch {
+        // ignore
+      }
+      trackedPromoViewsRef.current.add(promotionId);
+
+      if (firebaseUser && !isDemoMode) {
+        void updateDoc(doc(db, 'promotions', promotionId), {
+          productViewsCount: increment(1),
+        }).catch(() => {});
+      } else {
+        setPromotions((prev) =>
+          prev.map((p) => (p.id === promotionId ? { ...p, productViewsCount: (p.productViewsCount || 0) + 1 } : p))
+        );
+      }
+    },
+    [firebaseUser, isDemoMode, profile?.uid]
+  );
+
+  const logPromotionDirectSale = useCallback(
+    async (promoId: string, quantity: number, revenueKobo: number): Promise<boolean> => {
+      const target = promotions.find((p) => p.id === promoId);
+      if (!target || !profile || target.vendorUid !== profile.uid) return false;
+      const safeQty = Math.max(1, Math.min(50, Math.round(quantity)));
+      const safeRev = Math.max(0, Math.round(revenueKobo));
+      const now = new Date().toISOString();
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'promotions', promoId), {
+            salesCount: increment(safeQty),
+            salesRevenueKobo: increment(safeRev),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          pushToast('Could not log sale', err instanceof Error ? err.message : 'Please try again.', 'error');
+          return false;
+        }
+      }
+
+      setPromotions((prev) =>
+        prev.map((p) =>
+          p.id === promoId
+            ? {
+                ...p,
+                salesCount: (p.salesCount || 0) + safeQty,
+                salesRevenueKobo: (p.salesRevenueKobo || 0) + safeRev,
+                updatedAt: now,
+              }
+            : p
+        )
+      );
+      pushToast('Sale recorded', `Added ${safeQty} sale${safeQty > 1 ? 's' : ''} to campaign performance.`, 'success');
+      return true;
+    },
+    [firebaseUser, isDemoMode, profile, promotions, pushToast]
   );
 
   // Blue Tick Verification Payment (₦1,000 review fee — manual review workflow)
@@ -5708,7 +6250,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     markConversationRead,
     promotions,
     submitPromotion,
+    renewPromotion,
+    deletePromotion,
     updatePromotionStatus,
+    trackPromotionImpression,
+    trackPromotionProductView,
+    logPromotionDirectSale,
     listingPackages,
     saveListingPackage,
     deleteListingPackage,

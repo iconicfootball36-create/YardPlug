@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Heart, MapPin, ShoppingBag } from 'lucide-react';
+import { useMarketplace } from '../app/MarketplaceContext';
+import { isProductActivelyPromoted } from '../constants/promotionPlans';
 import { Product } from '../types/marketplace';
 import { categoryLabel, formatNaira } from '../utils/format';
 import { ListingVisual } from './ListingVisual';
@@ -21,8 +23,21 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   onToggleFavorite,
   onQuickAdd,
 }) => {
+  const { trackPromotionImpression } = useMarketplace();
+  const isPromoted = isProductActivelyPromoted(product);
+
+  useEffect(() => {
+    if (isPromoted && product.activePromotionId) {
+      trackPromotionImpression(product.activePromotionId, product.ownerUid);
+    }
+  }, [isPromoted, product.activePromotionId, product.ownerUid, trackPromotionImpression]);
+
   return (
-    <article className="group flex flex-col bg-white rounded-2xl border border-slate-200/80 overflow-hidden transition-transform duration-200 hover:-translate-y-0.5">
+    <article
+      className={`group flex flex-col bg-white rounded-2xl border overflow-hidden transition-transform duration-200 hover:-translate-y-0.5 ${
+        isPromoted ? 'border-[#2457D6]/35 shadow-xs' : 'border-slate-200/80'
+      }`}
+    >
       <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100">
         <Link to={`/products/${product.id}`} className="block w-full h-full">
           <ListingVisual
@@ -32,9 +47,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             className="transition-transform duration-300 group-hover:scale-[1.03]"
           />
         </Link>
-        {product.isSponsored && (
-          <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-[#172C35]/85 backdrop-blur-sm text-white text-[10px] font-bold uppercase tracking-wide">
-            Sponsored
+        {isPromoted && (
+          <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-[#172C35]/90 backdrop-blur-sm text-[#B8E34A] text-[10px] font-bold uppercase tracking-wide">
+            Promoted
           </span>
         )}
         <button

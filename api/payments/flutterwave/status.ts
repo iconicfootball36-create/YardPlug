@@ -9,6 +9,12 @@ interface ApiRes {
 
 const BLUE_TICK_FEE_NGN = 1000;
 const BLUE_TICK_FEE_KOBO = BLUE_TICK_FEE_NGN * 100;
+const PROMOTION_PLANS_SERVER = [
+  { id: 'promo_3d', name: 'Starter Boost', feeNgn: 500, feeKobo: 50000, durationDays: 3 },
+  { id: 'promo_7d', name: 'Weekly Spotlight', feeNgn: 1000, feeKobo: 100000, durationDays: 7 },
+  { id: 'promo_14d', name: 'Campus Push', feeNgn: 2000, feeKobo: 200000, durationDays: 14 },
+  { id: 'promo_30d', name: 'Monthly Showcase', feeNgn: 4000, feeKobo: 400000, durationDays: 30 },
+];
 
 function isConfigured(): boolean {
   const raw = (process.env.FLUTTERWAVE_SECRET_KEY || '')
@@ -31,5 +37,6 @@ export default function handler(req: ApiReq, res: ApiRes): void {
     feeNgn: BLUE_TICK_FEE_NGN,
     feeKobo: BLUE_TICK_FEE_KOBO,
     currency: 'NGN',
+    promotionPlans: PROMOTION_PLANS_SERVER,
   });
 }
