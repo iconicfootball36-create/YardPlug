@@ -969,6 +969,10 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /notificationPushLocks/{lockId} {
+      allow read, write: if false;
+    }
+
     match /conversations/{conversationId} {
       allow get: if isSignedIn() && isValidId(conversationId) && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().buyerUid == request.auth.uid || existing().vendorUid == request.auth.uid || isAdmin());

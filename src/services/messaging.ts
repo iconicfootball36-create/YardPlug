@@ -1,5 +1,5 @@
 import { getMessaging, getToken, isSupported, onMessage, MessagePayload } from 'firebase/messaging';
-import { app, publicFirebaseConfig } from '../lib/firebase';
+import { app, firebaseConfigured, publicFirebaseConfig } from '../lib/firebase';
 import { NotificationPreferences } from '../types/marketplace';
 
 export type PushSupportReason =
@@ -50,9 +50,14 @@ export function detectDevicePlatform(): { platform: string; browser: string } {
   return { platform, browser };
 }
 
+function getSanitizedVapidKey(): string {
+  const raw = (import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined) || '';
+  return raw.trim().replace(/^["']|["']$/g, '');
+}
+
 export async function checkPushCapability(): Promise<PushCapability> {
-  const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined;
-  const vapidConfigured = Boolean(vapidKey && vapidKey.trim().length > 20);
+  const vapidKey = getSanitizedVapidKey();
+  const vapidConfigured = vapidKey.length > 20;
 
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return {
@@ -146,7 +151,9 @@ export async function checkPushCapability(): Promise<PushCapability> {
 }
 
 export async function registerMessagingServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !firebaseConfigured) {
+    return null;
+  }
   const params = new URLSearchParams({
     apiKey: publicFirebaseConfig.apiKey || '',
     projectId: publicFirebaseConfig.projectId || '',
@@ -163,11 +170,6 @@ export interface PushRequestResult {
   token?: string;
   permission: NotificationPermission | 'unsupported';
   message: string;
-}
-
-function getSanitizedVapidKey(): string {
-  const raw = (import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined) || '';
-  return raw.trim().replace(/^["']|["']$/g, '');
 }
 
 async function waitForServiceWorkerActive(reg: ServiceWorkerRegistration): Promise<ServiceWorkerRegistration> {
@@ -189,6 +191,45 @@ async function waitForServiceWorkerActive(reg: ServiceWorkerRegistration): Promi
     }, 5000);
   });
   return reg;
+}
+
+export async function syncExistingPushRegistration(): Promise<{
+  ok: boolean;
+  token?: string;
+  permission: NotificationPermission | 'unsupported';
+}> {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return { ok: false, permission: 'unsupported' };
+  }
+
+  // Always keep the messaging service worker registered when supported
+  const rawReg = await registerMessagingServiceWorker().catch(() => null);
+  const permission: NotificationPermission | 'unsupported' =
+    'Notification' in window ? Notification.permission : 'unsupported';
+
+  if (permission !== 'granted') {
+    return { ok: false, permission };
+  }
+
+  const vapidKey = getSanitizedVapidKey();
+  if (!vapidKey || !firebaseConfigured) {
+    return { ok: false, permission };
+  }
+
+  try {
+    const supported = await isSupported();
+    if (!supported) return { ok: false, permission };
+    const registration = rawReg ? await waitForServiceWorkerActive(rawReg) : undefined;
+    const messaging = getMessaging(app);
+    const token = await getToken(messaging, {
+      vapidKey,
+      serviceWorkerRegistration: registration,
+    });
+    if (!token) return { ok: false, permission };
+    return { ok: true, token, permission };
+  } catch {
+    return { ok: false, permission };
+  }
 }
 
 export async function requestPushPermissionAndGetToken(): Promise<PushRequestResult> {
@@ -220,18 +261,19 @@ export async function requestPushPermissionAndGetToken(): Promise<PushRequestRes
     };
   }
 
+  const rawReg = await registerMessagingServiceWorker().catch(() => null);
+
   const vapidKey = getSanitizedVapidKey();
   if (!vapidKey) {
     return {
       ok: false,
       permission,
       message:
-        'Browser permission granted, but VITE_FIREBASE_VAPID_KEY is not configured yet. Add your public Web Push certificate key from Firebase Console to activate remote push delivery.',
+        'Browser permission granted for open/minimized alerts, but VITE_FIREBASE_VAPID_KEY is not configured yet for push when the app is completely closed.',
     };
   }
 
   try {
-    const rawReg = await registerMessagingServiceWorker();
     const registration = rawReg ? await waitForServiceWorkerActive(rawReg) : undefined;
     const messaging = getMessaging(app);
     const token = await getToken(messaging, {
@@ -305,20 +347,25 @@ export async function showDeviceNotification(params: {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
-  const targetUrl = params.actionUrl && params.actionUrl.startsWith('/') ? params.actionUrl : '/notifications';
-  const options: NotificationOptions = {
+  const targetUrl =
+    params.actionUrl && params.actionUrl.startsWith('/') && !params.actionUrl.startsWith('//')
+      ? params.actionUrl
+      : '/notifications';
+  const options: NotificationOptions & { renotify?: boolean } = {
     body: params.body,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     tag: params.tag || 'yardplug-alert',
+    renotify: true,
     data: { actionUrl: targetUrl },
   };
 
   if ('serviceWorker' in navigator) {
     try {
       const reg =
+        (await navigator.serviceWorker.getRegistration('/')) ||
         (await navigator.serviceWorker.getRegistration(MESSAGING_SW_SCOPE)) ||
-        (await navigator.serviceWorker.getRegistration('/'));
+        (await navigator.serviceWorker.ready.catch(() => undefined));
       if (reg?.showNotification) {
         await reg.showNotification(params.title, options);
         return true;

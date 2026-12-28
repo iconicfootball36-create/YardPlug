@@ -41,6 +41,8 @@ export const NotificationSettingsSection: React.FC = () => {
     notificationPrefs,
     updateNotificationPreferences,
     resetNotificationPreferences,
+    pushCapability,
+    enablePushOnThisDevice,
     deviceTokens,
     disableDeviceToken,
     removeDeviceToken,
@@ -53,8 +55,33 @@ export const NotificationSettingsSection: React.FC = () => {
   } = useMarketplace();
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [pushToggleBusy, setPushToggleBusy] = useState(false);
+  const [pushStatusFeedback, setPushStatusFeedback] = useState<string | null>(null);
 
   const followedStores = stores.filter((s) => userInterests.favouriteStores.includes(s.id));
+  const activeDeviceCount = deviceTokens.filter((t) => t.isActive).length;
+
+  const handleToggleBrowserPush = async (nextPush: boolean) => {
+    setPushStatusFeedback(null);
+    await updateNotificationPreferences({
+      channels: { ...notificationPrefs.channels, push: nextPush },
+    });
+    if (!nextPush) return;
+
+    const needsPromptOrRegistration =
+      pushCapability?.permission !== 'granted' ||
+      (pushCapability?.vapidConfigured && activeDeviceCount === 0);
+
+    if (needsPromptOrRegistration) {
+      setPushToggleBusy(true);
+      try {
+        const res = await enablePushOnThisDevice();
+        setPushStatusFeedback(res.message);
+      } finally {
+        setPushToggleBusy(false);
+      }
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -78,14 +105,10 @@ export const NotificationSettingsSection: React.FC = () => {
             }
           />
           <ToggleRow
-            label="Browser &amp; PWA push notifications"
+            label={pushToggleBusy ? 'Browser & PWA push notifications (setting up...)' : 'Browser & PWA push notifications'}
             description="Receive alerts even when YardPlug is closed on supported devices."
             checked={notificationPrefs.channels.push}
-            onChange={(push) =>
-              void updateNotificationPreferences({
-                channels: { ...notificationPrefs.channels, push },
-              })
-            }
+            onChange={(push) => void handleToggleBrowserPush(push)}
           />
           <ToggleRow
             label="Email summaries"
@@ -98,6 +121,33 @@ export const NotificationSettingsSection: React.FC = () => {
             }
           />
         </div>
+        {pushCapability && (
+          <p className="mt-2.5 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+            Push status:{' '}
+            <strong className="text-[#172C35]">
+              {pushCapability.permission === 'granted'
+                ? 'Browser permission allowed'
+                : pushCapability.permission === 'denied'
+                  ? 'Blocked in browser'
+                  : pushCapability.supported
+                    ? 'Permission not requested yet'
+                    : 'Unsupported in this browser'}
+            </strong>
+            {' · '}
+            <span>{activeDeviceCount} active device{activeDeviceCount === 1 ? '' : 's'}</span>
+            {' · '}
+            <span>
+              {pushCapability.vapidConfigured
+                ? activeDeviceCount > 0
+                  ? 'Closed-app push ready (requires deployed Cloud Functions).'
+                  : 'Tap Enable alerts to register this device for closed-app push.'
+                : 'Closed-app push awaits VITE_FIREBASE_VAPID_KEY + deployed Cloud Functions.'}
+            </span>
+          </p>
+        )}
+        {pushStatusFeedback && (
+          <p className="mt-2 text-xs font-medium text-[#2457D6]">{pushStatusFeedback}</p>
+        )}
         <p className="mt-2 text-xs text-slate-500 flex items-center gap-1.5">
           <Mail className="w-3.5 h-3.5 shrink-0" />
           Email delivery activates once backend Cloud Functions are deployed with <code className="bg-slate-100 px-1 rounded">EMAIL_API_KEY</code>.

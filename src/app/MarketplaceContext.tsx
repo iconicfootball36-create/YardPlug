@@ -44,6 +44,7 @@ import {
   requestPushPermissionAndGetToken,
   showDeviceNotification,
   subscribeForegroundMessages,
+  syncExistingPushRegistration,
 } from '../services/messaging';
 import {
   createDefaultNotificationPreferences,
@@ -146,6 +147,29 @@ function writeIdList(key: string, ids: Set<string>): void {
 
 function isLocalNotificationId(id: string): boolean {
   return id === 'notif_welcome' || id.startsWith('notif_welcome') || id.startsWith('notif_demo_');
+}
+
+function makePerUserTokenId(uid: string, token: string): string {
+  const uidPart = uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'user';
+  const tokenPart = token.slice(-40).replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `tok_${uidPart}_${tokenPart}`.slice(0, 128);
+}
+
+async function makeDeterministicNotifId(userId: string, sourceEventId: string): Promise<string> {
+  const seed = `${userId}:${sourceEventId}`;
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const buf = new TextEncoder().encode(seed);
+      const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+      const hex = Array.from(new Uint8Array(hashBuf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return `notif_${hex.slice(0, 28)}`;
+    }
+  } catch {
+    // fallback below
+  }
+  return createSafeId('notif');
 }
 
 function buildWelcomeNotification(readIds: Set<string>): AppNotification {
@@ -522,6 +546,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     notifPrefsRef.current = notificationPrefs;
   }, [notificationPrefs]);
   const notifiedLiveIdsRef = useRef<Set<string>>(new Set());
+  const notifiedUidRef = useRef<string | null>(null);
+  const notifiedLimitRef = useRef<number>(25);
+  const hasInitialNotifSnapRef = useRef<boolean>(false);
+  const lastSyncedTokenKeyRef = useRef<string>('');
   const pushToastRef = useRef<
     (title: string, description?: string, tone?: ToastMessage['tone']) => void
   >(() => {});
@@ -622,19 +650,30 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const title = payload.notification?.title || payload.data?.title || 'YardPlug update';
       const body = payload.notification?.body || payload.data?.body || '';
       const actionUrl = payload.data?.actionUrl;
-      if (
+      const notifId = payload.data?.notificationId;
+      const sourceEventId = payload.data?.sourceEventId;
+      const dedupeKey = notifId || sourceEventId;
+      if (dedupeKey) {
+        if (notifiedLiveIdsRef.current.has(dedupeKey)) return;
+        notifiedLiveIdsRef.current.add(dedupeKey);
+      }
+
+      const prefs = notifPrefsRef.current;
+      const isVisibleAndFocused =
         typeof document !== 'undefined' &&
-        document.visibilityState !== 'visible' &&
-        notifPrefsRef.current.channels.push
-      ) {
+        document.visibilityState === 'visible' &&
+        (typeof document.hasFocus !== 'function' || document.hasFocus());
+
+      if (!isVisibleAndFocused && prefs.channels.push) {
         void showDeviceNotification({
           title,
           body,
           actionUrl,
-          tag: payload.data?.notificationId || payload.data?.sourceEventId,
+          tag: dedupeKey || 'yardplug-alert',
         });
+      } else if (isVisibleAndFocused && prefs.channels.inApp) {
+        pushToast(title, body, 'info');
       }
-      pushToast(title, body, 'info');
     }).then((unsub) => {
       cleanup = unsub;
     });
@@ -695,6 +734,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           setBookings([]);
           setPromotions([]);
           setVerificationRequests([]);
+          setDeviceTokens([]);
+          setNotificationsLimit(25);
+          notifiedUidRef.current = null;
+          notifiedLimitRef.current = 25;
+          hasInitialNotifSnapRef.current = false;
+          lastSyncedTokenKeyRef.current = '';
           firestoreNotifIdsRef.current.clear();
           notifiedLiveIdsRef.current.clear();
           setNotifications(
@@ -942,116 +987,6 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       },
       (err) => {
         console.warn('Vendor bookings listener error:', err);
-      }
-    );
-
-    // Real-time Notifications listener with pagination (+ fallback if composite index isn't deployed yet)
-    let cancelled = false;
-    let fallbackAttached = false;
-    let hasInitialNotifSnap = false;
-    let activeUnsubNotifs: () => void = () => {};
-
-    const applyNotificationSnap = (
-      snap: { docs: Array<{ id: string; data: () => unknown }> },
-      sortClientSide: boolean
-    ) => {
-      const list: AppNotification[] = snap.docs.map((d) => {
-        const data = d.data() as Record<string, unknown>;
-        return {
-          id: d.id,
-          userId: String(data.userId || uid),
-          type: data.type ? String(data.type) : undefined,
-          category: data.category as NotificationCategory | undefined,
-          title: String(data.title || 'Update'),
-          body: String(data.body || ''),
-          actionUrl: data.actionUrl ? String(data.actionUrl) : undefined,
-          sourceEventId: data.sourceEventId ? String(data.sourceEventId) : undefined,
-          read: Boolean(data.read),
-          createdAt: toIsoString(data.createdAt),
-          expiresAt: data.expiresAt ? toIsoString(data.expiresAt) : undefined,
-        };
-      });
-      if (sortClientSide) {
-        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      }
-      const prevIds = firestoreNotifIdsRef.current;
-      const visibleList = list.filter((n) => !deletingNotifIdsRef.current.has(n.id));
-      if (hasInitialNotifSnap) {
-        const prefs = notifPrefsRef.current;
-        const freshUnread = visibleList.filter(
-          (n) => !n.read && !prevIds.has(n.id) && !notifiedLiveIdsRef.current.has(n.id)
-        );
-        if (freshUnread.length > 0) {
-          freshUnread.forEach((n) => notifiedLiveIdsRef.current.add(n.id));
-          const allowed = freshUnread.filter((n) => {
-            const cat = n.category || 'updates';
-            if (cat === 'promotions') return prefs.marketingEnabled && (prefs.categories.promotions ?? true);
-            return prefs.categories[cat] ?? true;
-          });
-          if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-            if (prefs.channels.inApp) {
-              allowed.slice(0, 2).forEach((n) => {
-                pushToastRef.current(n.title, n.body, 'info');
-              });
-            }
-          } else if (typeof document !== 'undefined' && prefs.channels.push) {
-            const quiet = isQuietHoursActive(prefs);
-            allowed
-              .filter((n) => !quiet || n.category === 'orders' || n.category === 'bookings')
-              .slice(0, 3)
-              .forEach((n) => {
-                void showDeviceNotification({
-                  title: n.title,
-                  body: n.body,
-                  actionUrl: n.actionUrl,
-                  tag: n.id,
-                });
-              });
-          }
-        }
-      } else {
-        visibleList.forEach((n) => notifiedLiveIdsRef.current.add(n.id));
-      }
-      hasInitialNotifSnap = true;
-      firestoreNotifIdsRef.current = new Set(list.map((n) => n.id));
-      setNotifications(visibleList);
-      setHasMoreNotifications(snap.docs.length >= notificationsLimit);
-      setNotificationsError(null);
-      setNotificationsLoading(false);
-    };
-
-    const attachFallbackNotifListener = () => {
-      if (cancelled || fallbackAttached) return;
-      fallbackAttached = true;
-      activeUnsubNotifs = onSnapshot(
-        query(collection(db, 'notifications'), where('userId', '==', uid), limit(notificationsLimit)),
-        (snap) => applyNotificationSnap(snap, true),
-        (err) => {
-          console.warn('Notifications fallback listener error:', err);
-          setNotificationsError('Could not sync live notifications right now. Showing local view.');
-          setNotificationsLoading(false);
-        }
-      );
-    };
-
-    activeUnsubNotifs = onSnapshot(
-      query(
-        collection(db, 'notifications'),
-        where('userId', '==', uid),
-        orderBy('createdAt', 'desc'),
-        limit(notificationsLimit)
-      ),
-      (snap) => applyNotificationSnap(snap, false),
-      (err) => {
-        const code = (err as { code?: string })?.code;
-        if (code === 'failed-precondition') {
-          console.warn('Notifications composite index missing, falling back to client-side sort:', err);
-          attachFallbackNotifListener();
-          return;
-        }
-        console.warn('Notifications listener error:', err);
-        setNotificationsError('Could not sync live notifications right now. Showing local view.');
-        setNotificationsLoading(false);
       }
     );
 
@@ -1457,8 +1392,6 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
 
     return () => {
-      cancelled = true;
-      activeUnsubNotifs();
       unsubProfile();
       unsubMyStores();
       unsubMyProducts();
@@ -1489,7 +1422,153 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       syncProductsFromRefs();
       syncServicesFromRefs();
     };
-  }, [authReady, firebaseUser, isAdminFlag, notificationsLimit, syncProductsFromRefs, syncServicesFromRefs, syncStoresFromRefs]);
+  }, [authReady, firebaseUser, isAdminFlag, syncProductsFromRefs, syncServicesFromRefs, syncStoresFromRefs]);
+
+  // Isolated real-time Notifications listener so pagination never tears down orders/bookings/messages listeners
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    const uid = firebaseUser.uid;
+    const isNewUser = notifiedUidRef.current !== uid;
+    const isPaginationExpansion = !isNewUser && notificationsLimit > notifiedLimitRef.current;
+
+    if (isNewUser) {
+      notifiedUidRef.current = uid;
+      hasInitialNotifSnapRef.current = false;
+      notifiedLiveIdsRef.current.clear();
+      firestoreNotifIdsRef.current.clear();
+      setNotificationsLoading(true);
+    }
+    notifiedLimitRef.current = notificationsLimit;
+    setNotificationsError(null);
+
+    let cancelled = false;
+    let fallbackAttached = false;
+    let skipPopupOnFirstSnap = !hasInitialNotifSnapRef.current || isPaginationExpansion;
+    let activeUnsubNotifs: () => void = () => {};
+
+    const applyNotificationSnap = (
+      snap: { docs: Array<{ id: string; data: () => unknown }> },
+      sortClientSide: boolean
+    ) => {
+      const list: AppNotification[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          userId: String(data.userId || uid),
+          type: data.type ? String(data.type) : undefined,
+          category: data.category as NotificationCategory | undefined,
+          title: String(data.title || 'Update'),
+          body: String(data.body || ''),
+          actionUrl: data.actionUrl ? String(data.actionUrl) : undefined,
+          sourceEventId: data.sourceEventId ? String(data.sourceEventId) : undefined,
+          read: Boolean(data.read),
+          createdAt: toIsoString(data.createdAt),
+          expiresAt: data.expiresAt ? toIsoString(data.expiresAt) : undefined,
+        };
+      });
+      if (sortClientSide) {
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      }
+      const prevIds = firestoreNotifIdsRef.current;
+      const visibleList = list.filter((n) => !deletingNotifIdsRef.current.has(n.id));
+
+      if (!skipPopupOnFirstSnap) {
+        const prefs = notifPrefsRef.current;
+        const freshUnread = visibleList.filter(
+          (n) => !n.read && !prevIds.has(n.id) && !notifiedLiveIdsRef.current.has(n.id)
+        );
+        if (freshUnread.length > 0) {
+          freshUnread.forEach((n) => notifiedLiveIdsRef.current.add(n.id));
+          const allowed = freshUnread.filter((n) => {
+            const cat = n.category || 'updates';
+            if (cat === 'promotions') return prefs.marketingEnabled && (prefs.categories.promotions ?? true);
+            return prefs.categories[cat] ?? true;
+          });
+          const isVisibleAndFocused =
+            typeof document !== 'undefined' &&
+            document.visibilityState === 'visible' &&
+            (typeof document.hasFocus !== 'function' || document.hasFocus());
+
+          if (isVisibleAndFocused) {
+            if (prefs.channels.inApp) {
+              allowed.slice(0, 2).forEach((n) => {
+                pushToastRef.current(n.title, n.body, 'info');
+              });
+            }
+          } else if (typeof document !== 'undefined' && prefs.channels.push) {
+            const quiet = isQuietHoursActive(prefs);
+            allowed
+              .filter(
+                (n) =>
+                  !quiet ||
+                  n.category === 'orders' ||
+                  n.category === 'bookings' ||
+                  n.category === 'messages'
+              )
+              .slice(0, 3)
+              .forEach((n) => {
+                void showDeviceNotification({
+                  title: n.title,
+                  body: n.body,
+                  actionUrl: n.actionUrl,
+                  tag: n.id,
+                });
+              });
+          }
+        }
+      } else {
+        visibleList.forEach((n) => notifiedLiveIdsRef.current.add(n.id));
+        skipPopupOnFirstSnap = false;
+      }
+
+      hasInitialNotifSnapRef.current = true;
+      firestoreNotifIdsRef.current = new Set(list.map((n) => n.id));
+      setNotifications(visibleList);
+      setHasMoreNotifications(snap.docs.length >= notificationsLimit);
+      setNotificationsError(null);
+      setNotificationsLoading(false);
+    };
+
+    const attachFallbackNotifListener = () => {
+      if (cancelled || fallbackAttached) return;
+      fallbackAttached = true;
+      activeUnsubNotifs = onSnapshot(
+        query(collection(db, 'notifications'), where('userId', '==', uid), limit(notificationsLimit)),
+        (snap) => applyNotificationSnap(snap, true),
+        (err) => {
+          console.warn('Notifications fallback listener error:', err);
+          setNotificationsError('Could not sync live notifications right now. Showing local view.');
+          setNotificationsLoading(false);
+        }
+      );
+    };
+
+    activeUnsubNotifs = onSnapshot(
+      query(
+        collection(db, 'notifications'),
+        where('userId', '==', uid),
+        orderBy('createdAt', 'desc'),
+        limit(notificationsLimit)
+      ),
+      (snap) => applyNotificationSnap(snap, false),
+      (err) => {
+        const code = (err as { code?: string })?.code;
+        if (code === 'failed-precondition') {
+          console.warn('Notifications composite index missing, falling back to client-side sort:', err);
+          attachFallbackNotifListener();
+          return;
+        }
+        console.warn('Notifications listener error:', err);
+        setNotificationsError('Could not sync live notifications right now. Showing local view.');
+        setNotificationsLoading(false);
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      activeUnsubNotifs();
+    };
+  }, [authReady, firebaseUser, notificationsLimit]);
 
   // Public live catalog listeners from Firestore (stores, active products, active services, reviews)
   useEffect(() => {
@@ -1777,7 +1856,14 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setCampaigns([]);
     setDeliveryLogs([]);
     setNotificationJobs([]);
+    setDeviceTokens([]);
+    setNotificationsLimit(25);
+    notifiedUidRef.current = null;
+    notifiedLimitRef.current = 25;
+    hasInitialNotifSnapRef.current = false;
+    lastSyncedTokenKeyRef.current = '';
     firestoreNotifIdsRef.current.clear();
+    notifiedLiveIdsRef.current.clear();
     setNotifications(
       dismissedNotifIdsRef.current.has('notif_welcome')
         ? []
@@ -2112,9 +2198,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           }
           batch.set(doc(db, 'orders', id), orderDocData);
 
-          // Real-time notification for the vendor/seller in Firestore
+          // Real-time notification for the vendor/seller in Firestore (deterministic ID matches Cloud Function)
           if (payload.vendorUid) {
-            const vendorNotifId = createSafeId('notif');
+            const vendorSourceEventId = `order_created_${id}`;
+            const vendorNotifId = await makeDeterministicNotifId(payload.vendorUid, vendorSourceEventId);
             batch.set(doc(db, 'notifications', vendorNotifId), {
               id: vendorNotifId,
               userId: payload.vendorUid,
@@ -2123,13 +2210,15 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               title: `New Order #${id.slice(-6).toUpperCase()} Received!`.slice(0, 120),
               body: `${payload.customerName} ordered from ${payload.storeName}. Total: ${formatNaira(payload.totalKobo)}. Payment: ${order.paymentStatus.replace('_', ' ')}.`.slice(0, 300),
               actionUrl: '/sell?tab=orders',
+              sourceEventId: vendorSourceEventId.slice(0, 160),
               read: false,
               createdAt: serverTimestamp(),
             });
           }
 
           // Real-time notification for the buyer in Firestore
-          const buyerNotifId = createSafeId('notif');
+          const buyerSourceEventId = `order_buyer_created_${id}`;
+          const buyerNotifId = await makeDeterministicNotifId(firebaseUser.uid, buyerSourceEventId);
           batch.set(doc(db, 'notifications', buyerNotifId), {
             id: buyerNotifId,
             userId: firebaseUser.uid,
@@ -2138,6 +2227,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             title: `Order #${id.slice(-6).toUpperCase()} placed`.slice(0, 120),
             body: `Waiting for ${payload.storeName} to confirm. Payment: ${order.paymentStatus.replace('_', ' ')}.`.slice(0, 300),
             actionUrl: '/orders',
+            sourceEventId: buyerSourceEventId.slice(0, 160),
             read: false,
             createdAt: serverTimestamp(),
           });
@@ -2243,7 +2333,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             createdAt: serverTimestamp(),
           });
 
-          const buyerNotifId = createSafeId('notif');
+          const buyerPaidEventId = `order_paid_${orderId}`;
+          const buyerNotifId = await makeDeterministicNotifId(firebaseUser.uid, buyerPaidEventId);
           batch.set(doc(db, 'notifications', buyerNotifId), {
             id: buyerNotifId,
             userId: firebaseUser.uid,
@@ -2252,11 +2343,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             title: `Payment verified for #${orderId.slice(-6).toUpperCase()}`.slice(0, 120),
             body: `Flutterwave payment of ${formatNaira(order.totalKobo)} verified successfully.`.slice(0, 300),
             actionUrl: '/orders',
+            sourceEventId: buyerPaidEventId.slice(0, 160),
             read: false,
             createdAt: serverTimestamp(),
           });
 
-          const vendorNotifId = createSafeId('notif');
+          const vendorPaidEventId = `order_paid_seller_${orderId}`;
+          const vendorNotifId = await makeDeterministicNotifId(order.vendorUid, vendorPaidEventId);
           batch.set(doc(db, 'notifications', vendorNotifId), {
             id: vendorNotifId,
             userId: order.vendorUid,
@@ -2265,6 +2358,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             title: `Payment Received: Order #${orderId.slice(-6).toUpperCase()}`.slice(0, 120),
             body: `${formatNaira(order.totalKobo)} confirmed via Flutterwave! Order has been auto-accepted.`.slice(0, 300),
             actionUrl: '/sell?tab=orders',
+            sourceEventId: vendorPaidEventId.slice(0, 160),
             read: false,
             createdAt: serverTimestamp(),
           });
@@ -2320,7 +2414,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           batch.update(doc(db, 'orders', orderId), { status, updatedAt: serverTimestamp() });
 
           if (order && order.buyerUid && order.buyerUid !== firebaseUser.uid) {
-            const notifId = createSafeId('notif');
+            const statusEventId = `order_status_${orderId}_${status}`;
+            const notifId = await makeDeterministicNotifId(order.buyerUid, statusEventId);
             batch.set(doc(db, 'notifications', notifId), {
               id: notifId,
               userId: order.buyerUid,
@@ -2329,6 +2424,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               title: `Order #${orderId.slice(-6).toUpperCase()} ${status}`.slice(0, 120),
               body: `Your order from ${order.storeName} is now marked as "${status}".`.slice(0, 300),
               actionUrl: '/orders',
+              sourceEventId: statusEventId.slice(0, 160),
               read: false,
               createdAt: serverTimestamp(),
             });
@@ -2448,7 +2544,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
           // Real-time notification for the vendor in Firestore
           if (payload.vendorUid) {
-            const vendorNotifId = createSafeId('notif');
+            const vendorBookingEventId = `booking_created_${id}`;
+            const vendorNotifId = await makeDeterministicNotifId(payload.vendorUid, vendorBookingEventId);
             batch.set(doc(db, 'notifications', vendorNotifId), {
               id: vendorNotifId,
               userId: payload.vendorUid,
@@ -2457,13 +2554,15 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               title: `New booking: ${payload.serviceTitle}`.slice(0, 120),
               body: `${payload.customerName} requested a booking for ${payload.appointmentSlot}.`.slice(0, 300),
               actionUrl: '/sell',
+              sourceEventId: vendorBookingEventId.slice(0, 160),
               read: false,
               createdAt: serverTimestamp(),
             });
           }
 
           // Real-time notification for the buyer in Firestore
-          const buyerNotifId = createSafeId('notif');
+          const buyerBookingEventId = `booking_buyer_created_${id}`;
+          const buyerNotifId = await makeDeterministicNotifId(firebaseUser.uid, buyerBookingEventId);
           batch.set(doc(db, 'notifications', buyerNotifId), {
             id: buyerNotifId,
             userId: firebaseUser.uid,
@@ -2472,6 +2571,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             title: `Booking requested: ${payload.serviceTitle}`.slice(0, 120),
             body: `Sent to ${payload.providerName} for ${payload.appointmentSlot}.`.slice(0, 300),
             actionUrl: '/bookings',
+            sourceEventId: buyerBookingEventId.slice(0, 160),
             read: false,
             createdAt: serverTimestamp(),
           });
@@ -2510,7 +2610,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const batch = writeBatch(db);
           batch.update(doc(db, 'bookings', bookingId), { status, updatedAt: serverTimestamp() });
           if (booking && booking.buyerUid && booking.buyerUid !== firebaseUser.uid) {
-            const notifId = createSafeId('notif');
+            const bookingStatusEventId = `booking_status_${bookingId}_${status}`;
+            const notifId = await makeDeterministicNotifId(booking.buyerUid, bookingStatusEventId);
             batch.set(doc(db, 'notifications', notifId), {
               id: notifId,
               userId: booking.buyerUid,
@@ -2519,6 +2620,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               title: `Booking ${status}: ${booking.serviceTitle}`.slice(0, 120),
               body: `Your booking with ${booking.providerName} is now "${status}".`.slice(0, 300),
               actionUrl: '/bookings',
+              sourceEventId: bookingStatusEventId.slice(0, 160),
               read: false,
               createdAt: serverTimestamp(),
             });
@@ -4088,6 +4190,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     if (firebaseUser && !isDemoMode && firebaseConfigured) {
       try {
+        notifiedLiveIdsRef.current.add(notifId);
         await setDoc(doc(db, 'notifications', notifId), {
           id: notifId,
           userId: firebaseUser.uid,
@@ -4100,11 +4203,44 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           read: false,
           createdAt: serverTimestamp(),
         });
-        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted' && notifPrefsRef.current.channels.push) {
-          void showDeviceNotification({ title, body, actionUrl: '/notifications', tag: notifId });
+
+        const permission =
+          typeof window !== 'undefined' && 'Notification' in window
+            ? Notification.permission
+            : 'unsupported';
+
+        if (permission === 'granted' && notifPrefsRef.current.channels.push) {
+          const shown = await showDeviceNotification({
+            title,
+            body,
+            actionUrl: '/notifications',
+            tag: notifId,
+          });
+          pushToast(
+            'Test alert sent',
+            shown
+              ? pushCapability?.vapidConfigured
+                ? 'Device pop-up triggered and saved to Notification Centre.'
+                : 'Device pop-up triggered. Add VITE_FIREBASE_VAPID_KEY + deploy Cloud Functions for push while YardPlug is closed.'
+              : 'Saved to Notification Centre.',
+            'success'
+          );
+        } else if (permission === 'denied') {
+          pushToast(
+            'Test saved in-app only',
+            'Browser notifications are blocked in site settings, so pop-ups cannot show outside the app.',
+            'warning'
+          );
+        } else {
+          pushToast(
+            'Test saved in-app',
+            'Tap "Enable alerts" above to receive device pop-up notifications.',
+            'info'
+          );
         }
         return;
       } catch (err) {
+        notifiedLiveIdsRef.current.delete(notifId);
         console.warn('Could not send test notification:', err);
         pushToast(
           'Test alert failed',
@@ -4131,10 +4267,15 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       ...prev,
     ]);
     pushToast(title, body, 'info');
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted' && notifPrefsRef.current.channels.push) {
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted' &&
+      notifPrefsRef.current.channels.push
+    ) {
       void showDeviceNotification({ title, body, actionUrl: '/notifications', tag: demoId });
     }
-  }, [firebaseUser, isDemoMode, profile?.uid, pushToast]);
+  }, [firebaseUser, isDemoMode, profile?.uid, pushCapability?.vapidConfigured, pushToast]);
 
   const updateNotificationPreferences = useCallback(
     async (patch: Partial<NotificationPreferences>) => {
@@ -4191,6 +4332,71 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     pushToast('Settings reset', 'Notification preferences restored to defaults.', 'success');
   }, [firebaseUser, isDemoMode, profile?.uid, pushToast, refreshPushCapability]);
 
+  const saveDeviceTokenForUser = useCallback(
+    async (uid: string, token: string, persistToFirestore: boolean): Promise<DeviceToken> => {
+      const { platform, browser } = detectDevicePlatform();
+      const tokenId = makePerUserTokenId(uid, token);
+      const now = new Date().toISOString();
+      const tokenDoc: DeviceToken = {
+        id: tokenId,
+        userId: uid,
+        token: token.slice(0, 512),
+        platform: platform.slice(0, 48),
+        browser: browser.slice(0, 64),
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+        lastUsedAt: now,
+      };
+      if (persistToFirestore) {
+        const tokenRef = doc(db, 'deviceTokens', tokenId);
+        const existingSnap = await getDoc(tokenRef).catch(() => null);
+        if (existingSnap?.exists()) {
+          await updateDoc(tokenRef, {
+            token: tokenDoc.token,
+            platform: tokenDoc.platform,
+            browser: tokenDoc.browser,
+            isActive: true,
+            updatedAt: serverTimestamp(),
+            lastUsedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(tokenRef, {
+            ...tokenDoc,
+            userId: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            lastUsedAt: serverTimestamp(),
+          });
+        }
+      }
+      setDeviceTokens((prev) => [tokenDoc, ...prev.filter((t) => t.id !== tokenId)]);
+      return tokenDoc;
+    },
+    []
+  );
+
+  // Silently keep Service Worker registered and FCM device token synced when permission is already granted
+  useEffect(() => {
+    if (!authReady || !firebaseUser || isDemoMode || !firebaseConfigured) return;
+    if (!notificationPrefs.channels.push) return;
+    let cancelled = false;
+    void syncExistingPushRegistration().then(async (res) => {
+      if (cancelled || !res.ok || !res.token) return;
+      const syncKey = `${firebaseUser.uid}:${res.token}`;
+      if (lastSyncedTokenKeyRef.current === syncKey) return;
+      try {
+        await saveDeviceTokenForUser(firebaseUser.uid, res.token, true);
+        lastSyncedTokenKeyRef.current = syncKey;
+      } catch (err) {
+        console.warn('Silent device token sync skipped:', err);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, firebaseUser, isDemoMode, notificationPrefs.channels.push, saveDeviceTokenForUser]);
+
   const enablePushOnThisDevice = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
     const res = await requestPushPermissionAndGetToken();
     await refreshPushCapability();
@@ -4198,34 +4404,18 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       pushToast('Push setup status', res.message, res.permission === 'granted' ? 'warning' : 'info');
       return { ok: false, message: res.message };
     }
-    const { platform, browser } = detectDevicePlatform();
-    const tokenId = `tok_${res.token.slice(-24).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-    const now = new Date().toISOString();
-    const uid = profile?.uid || 'guest';
-    const tokenDoc: DeviceToken = {
-      id: tokenId,
-      userId: uid,
-      token: res.token,
-      platform,
-      browser,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-      lastUsedAt: now,
-    };
+    const uid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile?.uid || 'guest';
+    const tokenDoc = await saveDeviceTokenForUser(
+      uid,
+      res.token,
+      Boolean(firebaseUser && !isDemoMode)
+    );
     if (firebaseUser && !isDemoMode) {
-      await setDoc(doc(db, 'deviceTokens', tokenId), {
-        ...tokenDoc,
-        userId: firebaseUser.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        lastUsedAt: serverTimestamp(),
-      });
+      lastSyncedTokenKeyRef.current = `${firebaseUser.uid}:${res.token}`;
     }
-    setDeviceTokens((prev) => [tokenDoc, ...prev.filter((t) => t.id !== tokenId)]);
-    pushToast('Push enabled', `${browser} on ${platform} is registered.`, 'success');
+    pushToast('Push enabled', `${tokenDoc.browser} on ${tokenDoc.platform} is registered.`, 'success');
     return { ok: true, message: res.message };
-  }, [firebaseUser, isDemoMode, profile?.uid, pushToast, refreshPushCapability]);
+  }, [firebaseUser, isDemoMode, profile?.uid, pushToast, refreshPushCapability, saveDeviceTokenForUser]);
 
   const disableDeviceToken = useCallback(
     async (tokenId: string) => {
@@ -4522,10 +4712,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           console.warn('Message saved, but could not update conversation summary:', err);
         }
 
-        // Create a real-time in-app notification for the recipient
+        // Create a real-time notification for the recipient (deterministic ID matches Cloud Function onMessageCreated)
         const recipientUid = isBuyer ? conv.vendorUid : conv.buyerUid;
         if (!isSelfChat && recipientUid && /^[a-zA-Z0-9_-]{1,128}$/.test(recipientUid)) {
-          const notifId = createSafeId('notif');
+          const msgSourceEventId = `msg_${conversationId}_${msgId}`;
+          const notifId = await makeDeterministicNotifId(recipientUid, msgSourceEventId);
           const notifTitle = (isBuyer
             ? `New message from ${senderName}`
             : `Reply from ${conv.storeName || senderName}`).slice(0, 120);
@@ -4538,7 +4729,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               title: notifTitle,
               body: clean.slice(0, 300),
               actionUrl: `/messages/${conversationId}`.slice(0, 240),
-              sourceEventId: `msg_${conversationId}_${msgId}`.slice(0, 160),
+              sourceEventId: msgSourceEventId.slice(0, 160),
               read: false,
               createdAt: serverTimestamp(),
             });

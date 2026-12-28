@@ -550,6 +550,16 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "adminUid", "action", "targetPath", "createdAt"]
+    },
+    "NotificationPushLock": {
+      "title": "NotificationPushLock",
+      "description": "Backend-only atomic idempotency lock preventing duplicate FCM pushes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "createdAt"]
     }
   },
   "firestore": {
@@ -575,6 +585,7 @@
     "/notificationJobs/{jobId}": { "schema": { "$ref": "#/entities/NotificationJob" }, "description": "Scheduled reminders & abandoned cart jobs (backend writes)" },
     "/notificationCampaigns/{campaignId}": { "schema": { "$ref": "#/entities/NotificationCampaign" }, "description": "Admin-managed official YardPlug campaigns" },
     "/notificationDeliveryLogs/{logId}": { "schema": { "$ref": "#/entities/NotificationDeliveryLog" }, "description": "Delivery logs (backend writes, admin reads)" },
+    "/notificationPushLocks/{lockId}": { "schema": { "$ref": "#/entities/NotificationPushLock" }, "description": "Backend-only FCM push deduplication locks" },
     "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Buyer-seller conversations" },
     "/conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Real-time messages inside a conversation" },
     "/userPresence/{userId}": { "schema": { "$ref": "#/entities/UserPresence" }, "description": "Non-PII buyer and seller online/active timestamps" },

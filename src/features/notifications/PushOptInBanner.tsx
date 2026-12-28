@@ -7,14 +7,27 @@ interface PushOptInBannerProps {
 }
 
 export const PushOptInBanner: React.FC<PushOptInBannerProps> = ({ compact = false }) => {
-  const { pushCapability, enablePushOnThisDevice, refreshPushCapability, sendTestNotification } = useMarketplace();
+  const {
+    pushCapability,
+    deviceTokens,
+    enablePushOnThisDevice,
+    refreshPushCapability,
+    sendTestNotification,
+  } = useMarketplace();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   if (!pushCapability) return null;
 
-  // Hide when already granted and VAPID configured
-  if (pushCapability.permission === 'granted' && pushCapability.vapidConfigured && pushCapability.supported) {
+  const hasActiveDevice = deviceTokens.some((t) => t.isActive);
+
+  // Hide only when permission is granted, VAPID is configured, supported, AND at least one device token is active
+  if (
+    pushCapability.permission === 'granted' &&
+    pushCapability.vapidConfigured &&
+    pushCapability.supported &&
+    hasActiveDevice
+  ) {
     return null;
   }
 
@@ -74,6 +87,12 @@ export const PushOptInBanner: React.FC<PushOptInBannerProps> = ({ compact = fals
     );
   }
 
+  const grantedNeedsRegistration =
+    pushCapability.permission === 'granted' &&
+    pushCapability.vapidConfigured &&
+    pushCapability.supported &&
+    !hasActiveDevice;
+
   const grantedMissingVapid =
     pushCapability.permission === 'granted' && !pushCapability.vapidConfigured && pushCapability.supported;
 
@@ -85,16 +104,20 @@ export const PushOptInBanner: React.FC<PushOptInBannerProps> = ({ compact = fals
         </div>
         <div className="min-w-0">
           <p className="text-sm font-bold text-[#172C35]">
-            {grantedMissingVapid
-              ? 'Live in-app & browser alerts are active'
-              : 'Get instant order, booking & message alerts'}
+            {grantedNeedsRegistration
+              ? 'Register this device for closed-app push'
+              : grantedMissingVapid
+                ? 'Live in-app & browser alerts are active'
+                : 'Get instant order, booking & message alerts'}
           </p>
           <p className="mt-0.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
-            {grantedMissingVapid
-              ? 'You receive real-time alerts while YardPlug is open or minimized. Background push when the app is completely closed requires VITE_FIREBASE_VAPID_KEY.'
-              : pushCapability.supported
-                ? 'Know right away when a seller accepts your order, replies to your message, or confirms your appointment.'
-                : 'This browser does not support Web Push. You will continue receiving real-time in-app notifications.'}
+            {grantedNeedsRegistration
+              ? 'Browser permission is granted, but this device is not registered yet. Register now to receive pop-up notifications when YardPlug is closed.'
+              : grantedMissingVapid
+                ? 'You receive real-time alerts while YardPlug is open or minimized. Background push when the app is completely closed requires VITE_FIREBASE_VAPID_KEY.'
+                : pushCapability.supported
+                  ? 'Know right away when a seller accepts your order, replies to your message, or confirms your appointment.'
+                  : 'This browser does not support Web Push. You will continue receiving real-time in-app notifications.'}
           </p>
           {feedback && (
             <p className="mt-1.5 text-xs font-medium text-[#2457D6]">{feedback}</p>
@@ -122,7 +145,13 @@ export const PushOptInBanner: React.FC<PushOptInBannerProps> = ({ compact = fals
             disabled={busy}
             className={`${compact ? 'min-h-[40px] px-4' : 'min-h-[44px] px-5'} rounded-xl bg-[#2457D6] text-white text-xs sm:text-sm font-semibold hover:bg-[#1B46B3] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0`}
           >
-            {busy ? 'Enabling...' : 'Enable alerts'}
+            {busy
+              ? grantedNeedsRegistration
+                ? 'Registering...'
+                : 'Enabling...'
+              : grantedNeedsRegistration
+                ? 'Register this device'
+                : 'Enable alerts'}
           </button>
         )
       )}

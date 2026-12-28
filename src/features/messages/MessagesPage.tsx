@@ -8,6 +8,7 @@ import { DualPresenceBar, PresenceBadge, PresenceDot } from '../../components/Pr
 import { VerifiedBlueTick } from '../../components/VerificationBadge';
 import { usePresenceMap } from '../../hooks/usePresence';
 import { db } from '../../lib/firebase';
+import { PushOptInBanner } from '../notifications/PushOptInBanner';
 import { ChatMessage, Conversation } from '../../types/marketplace';
 import { createSafeId } from '../../utils/format';
 import { formatRelativeTime, toIsoString } from '../../utils/time';
@@ -500,6 +501,10 @@ export const MessagesPage: React.FC = () => {
       <div className="mb-4">
         <h1 className="text-2xl font-extrabold text-[#172C35]">Messages</h1>
         <p className="text-sm text-slate-600">Direct conversations with YardPlug stores and service providers.</p>
+      </div>
+
+      <div className="mb-4">
+        <PushOptInBanner compact />
       </div>
 
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-[320px_1fr] min-h-[520px]">

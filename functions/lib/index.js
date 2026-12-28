@@ -33,7 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.flutterwaveWebhookV4 = exports.onVendorApplicationWritten = exports.processScheduledNotificationJobs = exports.onPromotionWritten = exports.onProductUpdated = exports.onServiceCreated = exports.onProductCreated = exports.onMessageCreated = exports.onCartWritten = exports.onBookingWritten = exports.onOrderWritten = void 0;
+exports.flutterwaveWebhookV4 = exports.onVendorApplicationWritten = exports.processScheduledNotificationJobs = exports.onPromotionWritten = exports.onProductUpdated = exports.onServiceCreated = exports.onProductCreated = exports.onMessageCreated = exports.onCartWritten = exports.onBookingWritten = exports.onOrderWritten = exports.onNotificationCreated = void 0;
 /**
  * YardPlug Cloud Functions v2 — Notification & User Engagement Engine
  *
@@ -175,6 +175,22 @@ async function deliverOptionalEmail(params) {
         });
     }
 }
+async function acquirePushLock(notificationId) {
+    try {
+        await db.collection('notificationPushLocks').doc(notificationId).create({
+            id: notificationId,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        return true;
+    }
+    catch (err) {
+        const code = err?.code;
+        if (code === 6 || code === 'already-exists') {
+            return false;
+        }
+        throw err;
+    }
+}
 async function deliverFcmToUser(params) {
     const tokenSnap = await db
         .collection('deviceTokens')
@@ -191,36 +207,60 @@ async function deliverFcmToUser(params) {
         });
         return;
     }
-    const tokens = tokenSnap.docs.map((d) => String(d.data().token));
+    const tokenDocsByToken = new Map();
+    for (const docSnap of tokenSnap.docs) {
+        const tok = String(docSnap.data().token || '').trim();
+        if (!tok)
+            continue;
+        const list = tokenDocsByToken.get(tok) || [];
+        list.push(docSnap);
+        tokenDocsByToken.set(tok, list);
+    }
+    const tokens = Array.from(tokenDocsByToken.keys());
+    if (tokens.length === 0) {
+        await writeDeliveryLog({
+            notificationId: params.notificationId,
+            userId: params.userId,
+            channel: 'push',
+            status: 'skipped',
+            providerResponse: 'No valid active device tokens',
+        });
+        return;
+    }
+    const safeActionUrl = params.actionUrl && params.actionUrl.startsWith('/') ? params.actionUrl : '/notifications';
+    // Data-only payload + high-urgency webpush ensures firebase-messaging-sw.js
+    // onBackgroundMessage handles rich icon/badge/tag display and actionUrl deep-linking.
     const response = await messaging.sendEachForMulticast({
         tokens,
-        notification: {
-            title: params.title,
-            body: params.body,
-        },
         data: {
             notificationId: params.notificationId,
             type: params.type,
             category: params.category,
-            actionUrl: params.actionUrl || '/notifications',
+            title: params.title.slice(0, 120),
+            body: params.body.slice(0, 300),
+            actionUrl: safeActionUrl.slice(0, 240),
         },
         webpush: {
-            fcmOptions: {
-                link: params.actionUrl || '/notifications',
+            headers: {
+                Urgency: 'high',
+                TTL: '86400',
             },
         },
     });
     const staleUpdates = [];
     response.responses.forEach((resp, idx) => {
-        const docSnap = tokenSnap.docs[idx];
+        const tok = tokens[idx];
+        const matchingDocs = tokenDocsByToken.get(tok) || [];
         if (resp.error) {
             const code = resp.error.code;
             if (code === 'messaging/registration-token-not-registered' ||
                 code === 'messaging/invalid-registration-token') {
-                staleUpdates.push(docSnap.ref.update({
-                    isActive: false,
-                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-                }));
+                for (const docSnap of matchingDocs) {
+                    staleUpdates.push(docSnap.ref.update({
+                        isActive: false,
+                        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    }));
+                }
             }
         }
     });
@@ -273,15 +313,18 @@ async function createIdempotentNotification(params) {
     });
     const quietNow = !params.bypassQuietHours && isWithinQuietHours(prefs.quietHours);
     if (prefs.channels.push && !quietNow) {
-        await deliverFcmToUser({
-            notificationId: notifId,
-            userId: params.userId,
-            title: params.title,
-            body: params.body,
-            actionUrl: params.actionUrl,
-            type: params.type,
-            category: params.category,
-        });
+        const locked = await acquirePushLock(notifId);
+        if (locked) {
+            await deliverFcmToUser({
+                notificationId: notifId,
+                userId: params.userId,
+                title: params.title,
+                body: params.body,
+                actionUrl: params.actionUrl,
+                type: params.type,
+                category: params.category,
+            });
+        }
     }
     else {
         await writeDeliveryLog({
@@ -303,6 +346,47 @@ async function createIdempotentNotification(params) {
     }
     return notifId;
 }
+// ---- 0. Direct Client-Created Notification Push Dispatcher ----
+exports.onNotificationCreated = (0, firestore_2.onDocumentCreated)({ document: 'notifications/{notificationId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
+    const data = event.data?.data();
+    if (!data)
+        return;
+    const notificationId = event.params.notificationId;
+    const userId = String(data.userId || '');
+    if (!userId || userId === 'guest' || userId === 'guest_buyer')
+        return;
+    const category = data.category || 'updates';
+    const type = String(data.type || 'general');
+    const title = String(data.title || 'YardPlug');
+    const body = String(data.body || '');
+    const actionUrl = data.actionUrl ? String(data.actionUrl) : '/notifications';
+    const prefs = await getUserPrefs(userId);
+    if (category === 'promotions' && !prefs.marketingEnabled)
+        return;
+    if (prefs.categories[category] === false)
+        return;
+    if (!prefs.channels.push)
+        return;
+    const isUrgent = type === 'system_test' ||
+        category === 'orders' ||
+        category === 'bookings' ||
+        category === 'messages';
+    const quietNow = !isUrgent && isWithinQuietHours(prefs.quietHours);
+    if (quietNow)
+        return;
+    const locked = await acquirePushLock(notificationId);
+    if (!locked)
+        return; // Already pushed by createIdempotentNotification
+    await deliverFcmToUser({
+        notificationId,
+        userId,
+        title,
+        body,
+        actionUrl,
+        type,
+        category,
+    });
+});
 async function cancelPendingJobs(userId, typePrefix, referenceId) {
     let q = db
         .collection('notificationJobs')
@@ -325,7 +409,7 @@ async function cancelPendingJobs(userId, typePrefix, referenceId) {
         await batch.commit();
 }
 // ---- 1. Orders Trigger ----
-exports.onOrderWritten = (0, firestore_2.onDocumentWritten)('orders/{orderId}', async (event) => {
+exports.onOrderWritten = (0, firestore_2.onDocumentWritten)({ document: 'orders/{orderId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
     const after = event.data?.after.data();
     const before = event.data?.before.data();
     if (!after)
@@ -433,7 +517,7 @@ exports.onOrderWritten = (0, firestore_2.onDocumentWritten)('orders/{orderId}', 
     }
 });
 // ---- 2. Bookings Trigger ----
-exports.onBookingWritten = (0, firestore_2.onDocumentWritten)('bookings/{bookingId}', async (event) => {
+exports.onBookingWritten = (0, firestore_2.onDocumentWritten)({ document: 'bookings/{bookingId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
     const after = event.data?.after.data();
     const before = event.data?.before.data();
     if (!after)
@@ -506,7 +590,7 @@ exports.onBookingWritten = (0, firestore_2.onDocumentWritten)('bookings/{booking
     }
 });
 // ---- 3. Abandoned Cart Snapshots Trigger ----
-exports.onCartWritten = (0, firestore_2.onDocumentWritten)('carts/{userId}', async (event) => {
+exports.onCartWritten = (0, firestore_2.onDocumentWritten)({ document: 'carts/{userId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
     const after = event.data?.after.data();
     const userId = event.params.userId;
     if (!after || after.status === 'cleared' || after.status === 'completed' || after.itemsCount <= 0) {
@@ -542,7 +626,7 @@ exports.onCartWritten = (0, firestore_2.onDocumentWritten)('carts/{userId}', asy
     await batch.commit();
 });
 // ---- 4. Buyer <-> Seller Messages Trigger ----
-exports.onMessageCreated = (0, firestore_2.onDocumentCreated)('conversations/{conversationId}/messages/{messageId}', async (event) => {
+exports.onMessageCreated = (0, firestore_2.onDocumentCreated)({ document: 'conversations/{conversationId}/messages/{messageId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
     const msg = event.data?.data();
     if (!msg)
         return;
@@ -557,8 +641,6 @@ exports.onMessageCreated = (0, firestore_2.onDocumentCreated)('conversations/{co
         return;
     }
     const recipientUid = msg.senderUid === conv.buyerUid ? conv.vendorUid : conv.buyerUid;
-    // 2-minute throttle window per conversation to avoid alert spam
-    const windowBucket = Math.floor(Date.now() / (2 * 60 * 1000));
     await createIdempotentNotification({
         userId: recipientUid,
         type: 'new_message',
@@ -566,11 +648,11 @@ exports.onMessageCreated = (0, firestore_2.onDocumentCreated)('conversations/{co
         title: `Message from ${msg.senderName}`,
         body: String(msg.text || '').slice(0, 140),
         actionUrl: `/messages/${conversationId}`,
-        sourceEventId: `msg_${conversationId}_${windowBucket}_${recipientUid}`,
+        sourceEventId: `msg_${conversationId}_${messageId}`,
     });
 });
 // ---- 5. Followed Stores & Favourite Category Alerts ----
-exports.onProductCreated = (0, firestore_2.onDocumentCreated)('products/{productId}', async (event) => {
+exports.onProductCreated = (0, firestore_2.onDocumentCreated)({ document: 'products/{productId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
     const product = event.data?.data();
     if (!product || product.status !== 'active')
         return;
@@ -598,7 +680,7 @@ exports.onProductCreated = (0, firestore_2.onDocumentCreated)('products/{product
     }
     await Promise.all(tasks);
 });
-exports.onServiceCreated = (0, firestore_2.onDocumentCreated)('services/{serviceId}', async (event) => {
+exports.onServiceCreated = (0, firestore_2.onDocumentCreated)({ document: 'services/{serviceId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
     const service = event.data?.data();
     if (!service || service.status !== 'active')
         return;
@@ -623,7 +705,7 @@ exports.onServiceCreated = (0, firestore_2.onDocumentCreated)('services/{service
     })));
 });
 // ---- 6. Wishlist Price Drop & Stock Alerts ----
-exports.onProductUpdated = (0, firestore_2.onDocumentUpdated)('products/{productId}', async (event) => {
+exports.onProductUpdated = (0, firestore_2.onDocumentUpdated)({ document: 'products/{productId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
     const before = event.data?.before.data();
     const after = event.data?.after.data();
     if (!before || !after)
@@ -666,7 +748,7 @@ exports.onProductUpdated = (0, firestore_2.onDocumentUpdated)('products/{product
     })));
 });
 // ---- 7. YardPlug Promote Campaign Notifications ----
-exports.onPromotionWritten = (0, firestore_2.onDocumentWritten)('promotions/{promotionId}', async (event) => {
+exports.onPromotionWritten = (0, firestore_2.onDocumentWritten)({ document: 'promotions/{promotionId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
     const before = event.data?.before.data();
     const after = event.data?.after.data();
     if (!after)
@@ -835,7 +917,7 @@ exports.processScheduledNotificationJobs = (0, scheduler_1.onSchedule)('every 10
     }
 });
 // ---- 9. Vendor Verification Status Notifications ----
-exports.onVendorApplicationWritten = (0, firestore_2.onDocumentWritten)('vendorApplications/{applicationId}', async (event) => {
+exports.onVendorApplicationWritten = (0, firestore_2.onDocumentWritten)({ document: 'vendorApplications/{applicationId}', database: FIRESTORE_DATABASE_ID }, async (event) => {
     const before = event.data?.before.data();
     const after = event.data?.after.data();
     if (!after)
