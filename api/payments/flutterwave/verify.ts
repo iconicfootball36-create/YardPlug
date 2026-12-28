@@ -12,7 +12,10 @@ const BLUE_TICK_FEE_NGN = 1000;
 const FLW_API_BASE = 'https://api.flutterwave.com/v3';
 
 function getSecretKey(): string {
-  const raw = (process.env.FLUTTERWAVE_SECRET_KEY || '').trim();
+  const raw = (process.env.FLUTTERWAVE_SECRET_KEY || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
   if (!raw || raw.startsWith('MY_')) return '';
   return raw;
 }
@@ -96,12 +99,29 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
     } | null;
 
     if (!flwResponse.ok || flwJson?.status !== 'success' || !flwJson?.data) {
+      const upstreamMsg = (flwJson?.message || '').trim();
+      const isAuthRejected =
+        flwResponse.status === 401 ||
+        flwResponse.status === 403 ||
+        /invalid authorization key|invalid secret key|unauthorized/i.test(upstreamMsg);
+
+      if (isAuthRejected) {
+        res.status(422).json({
+          configured: true,
+          verified: false,
+          status: 'invalid_key',
+          error:
+            'Flutterwave rejected your FLUTTERWAVE_SECRET_KEY ("Invalid authorization key"). Make sure you set a Flutterwave v3 Secret Key (starts with FLWSECK- or FLWSECK_TEST-, without quotes).',
+        });
+        return;
+      }
+
       res.status(200).json({
         configured: true,
         verified: false,
         status: 'not_found',
         reference: txRef || undefined,
-        message: flwJson?.message || 'No matching Flutterwave transaction found yet.',
+        message: upstreamMsg || 'No matching Flutterwave transaction found yet.',
       });
       return;
     }

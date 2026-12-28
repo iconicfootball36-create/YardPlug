@@ -14,13 +14,19 @@ const BLUE_TICK_FEE_KOBO = BLUE_TICK_FEE_NGN * 100;
 const FLW_API_BASE = 'https://api.flutterwave.com/v3';
 
 function getFlutterwaveSecretKey(): string {
-  const raw = (process.env.FLUTTERWAVE_SECRET_KEY || '').trim();
+  const raw = (process.env.FLUTTERWAVE_SECRET_KEY || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
   if (!raw || raw.startsWith('MY_')) return '';
   return raw;
 }
 
 function getFlutterwaveWebhookHash(): string {
-  const raw = (process.env.FLUTTERWAVE_WEBHOOK_HASH || '').trim();
+  const raw = (process.env.FLUTTERWAVE_WEBHOOK_HASH || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
   if (!raw || raw.startsWith('MY_')) return '';
   return raw;
 }
@@ -149,6 +155,16 @@ async function createApp() {
       return;
     }
 
+    if (secretKey.toUpperCase().startsWith('FLWPUBK')) {
+      res.status(400).json({
+        configured: true,
+        provider: 'flutterwave',
+        error:
+          'You entered a Flutterwave Public Key (FLWPUBK...) in FLUTTERWAVE_SECRET_KEY. Please replace it with your Secret Key (FLWSECK-... or FLWSECK_TEST-) from Flutterwave Dashboard -> Settings -> API Keys.',
+      });
+      return;
+    }
+
     const redirectUrl = buildSafeRedirectUrl(req, body.redirectUrl);
     const safeName = (customerNameRaw || storeNameRaw).slice(0, 100);
     const safePhone = customerPhoneRaw.replace(/[^\d+]/g, '').slice(0, 20);
@@ -188,11 +204,28 @@ async function createApp() {
         | null;
 
       if (!flwResponse.ok || flwJson?.status !== 'success' || !flwJson?.data?.link) {
-        console.warn('Flutterwave initiate failed:', flwResponse.status, flwJson?.message);
-        res.status(502).json({
+        const upstreamMsg = (flwJson?.message || '').trim();
+        const isAuthRejected =
+          flwResponse.status === 401 ||
+          flwResponse.status === 403 ||
+          /invalid authorization key|invalid secret key|unauthorized/i.test(upstreamMsg);
+
+        console.warn('Flutterwave initiate failed:', flwResponse.status, upstreamMsg);
+
+        if (isAuthRejected) {
+          res.status(422).json({
+            configured: true,
+            provider: 'flutterwave',
+            error:
+              'Flutterwave rejected your FLUTTERWAVE_SECRET_KEY ("Invalid authorization key"). Make sure you set a Flutterwave v3 Secret Key (starts with FLWSECK- or FLWSECK_TEST-, without quotes) from Flutterwave Dashboard -> Settings -> API Keys — not a v4 Client Secret, Public Key, or Encryption Key.',
+          });
+          return;
+        }
+
+        res.status(flwResponse.status >= 500 ? 502 : 400).json({
           configured: true,
           provider: 'flutterwave',
-          error: flwJson?.message || 'Flutterwave could not create a payment link right now. Please try again.',
+          error: upstreamMsg || 'Flutterwave could not create a payment link right now. Please try again.',
         });
         return;
       }
@@ -274,12 +307,29 @@ async function createApp() {
       } | null;
 
       if (!flwResponse.ok || flwJson?.status !== 'success' || !flwJson?.data) {
+        const upstreamMsg = (flwJson?.message || '').trim();
+        const isAuthRejected =
+          flwResponse.status === 401 ||
+          flwResponse.status === 403 ||
+          /invalid authorization key|invalid secret key|unauthorized/i.test(upstreamMsg);
+
+        if (isAuthRejected) {
+          res.status(422).json({
+            configured: true,
+            verified: false,
+            status: 'invalid_key',
+            error:
+              'Flutterwave rejected your FLUTTERWAVE_SECRET_KEY ("Invalid authorization key"). Make sure you set a Flutterwave v3 Secret Key (starts with FLWSECK- or FLWSECK_TEST-, without quotes).',
+          });
+          return;
+        }
+
         res.status(200).json({
           configured: true,
           verified: false,
           status: 'not_found',
           reference: txRef || undefined,
-          message: flwJson?.message || 'No matching Flutterwave transaction found yet.',
+          message: upstreamMsg || 'No matching Flutterwave transaction found yet.',
         });
         return;
       }

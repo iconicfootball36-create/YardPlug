@@ -25,7 +25,10 @@ function getHeader(req: ApiReq, name: string): string {
 }
 
 function getWebhookHash(): string {
-  const raw = (process.env.FLUTTERWAVE_WEBHOOK_HASH || '').trim();
+  const raw = (process.env.FLUTTERWAVE_WEBHOOK_HASH || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
   if (!raw || raw.startsWith('MY_')) return '';
   return raw;
 }

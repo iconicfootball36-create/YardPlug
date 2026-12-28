@@ -11,7 +11,10 @@ const BLUE_TICK_FEE_NGN = 1000;
 const BLUE_TICK_FEE_KOBO = BLUE_TICK_FEE_NGN * 100;
 
 function isConfigured(): boolean {
-  const raw = (process.env.FLUTTERWAVE_SECRET_KEY || '').trim();
+  const raw = (process.env.FLUTTERWAVE_SECRET_KEY || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
   return Boolean(raw && !raw.startsWith('MY_'));
 }
 
