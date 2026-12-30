@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 interface ApiReq {
   method?: string;
@@ -22,7 +24,78 @@ const PROMOTION_PLANS_SERVER: Record<
   promo_14d: { id: 'promo_14d', name: 'Campus Push', feeNgn: 2000, feeKobo: 200000, durationDays: 14 },
   promo_30d: { id: 'promo_30d', name: 'Monthly Showcase', feeNgn: 4000, feeKobo: 400000, durationDays: 30 },
 };
+const LISTING_PACKAGES_SERVER: Record<
+  string,
+  { id: string; name: string; feeNgn: number; feeKobo: number; listingLimit: number; durationDays: number }
+> = {
+  pkg_starter_15: { id: 'pkg_starter_15', name: 'Starter Pack', feeNgn: 500, feeKobo: 50000, listingLimit: 10, durationDays: 7 },
+  pkg_growth_40: { id: 'pkg_growth_40', name: 'Growth Store', feeNgn: 1000, feeKobo: 100000, listingLimit: 20, durationDays: 15 },
+  pkg_pro_150: { id: 'pkg_pro_150', name: 'Pro Store', feeNgn: 2500, feeKobo: 250000, listingLimit: 35, durationDays: 20 },
+};
 const FLW_API_BASE = 'https://api.flutterwave.com/v3';
+
+function getFirebaseConfigForLookup(): { projectId: string; databaseId: string } | null {
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string; firestoreDatabaseId?: string };
+    if (
+      parsed.projectId &&
+      /^[a-z0-9-]+$/.test(parsed.projectId) &&
+      parsed.firestoreDatabaseId &&
+      /^[a-zA-Z0-9_-]+$/.test(parsed.firestoreDatabaseId)
+    ) {
+      return { projectId: parsed.projectId, databaseId: parsed.firestoreDatabaseId };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+async function resolveListingPackageFromServer(
+  packageId: string
+): Promise<{ id: string; name: string; feeNgn: number; feeKobo: number; listingLimit: number; durationDays: number } | null> {
+  const cleanId = packageId.trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cleanId)) return null;
+
+  const fbCfg = getFirebaseConfigForLookup();
+  if (fbCfg) {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${fbCfg.projectId}/databases/${fbCfg.databaseId}/documents/listingPackages/${encodeURIComponent(cleanId)}`;
+      const resp = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+      if (resp.ok) {
+        const docJson = (await resp.json().catch(() => null)) as {
+          fields?: Record<string, { stringValue?: string; integerValue?: string; doubleValue?: number; booleanValue?: boolean }>;
+        } | null;
+        const fields = docJson?.fields;
+        if (fields) {
+          const isAvailable = fields.isAvailable?.booleanValue !== false;
+          const priceKobo = Number(fields.priceKobo?.integerValue ?? fields.priceKobo?.doubleValue ?? 0);
+          const listingLimit = Math.trunc(Number(fields.listingLimit?.integerValue ?? fields.listingLimit?.doubleValue ?? 0));
+          const durationDays = Math.trunc(Number(fields.durationDays?.integerValue ?? fields.durationDays?.doubleValue ?? 30));
+          const name = String(fields.name?.stringValue || cleanId).trim().slice(0, 100);
+          if (isAvailable && priceKobo >= 10000 && listingLimit >= 6 && listingLimit <= 10000 && durationDays >= 1 && durationDays <= 365) {
+            return {
+              id: cleanId,
+              name,
+              feeKobo: Math.round(priceKobo),
+              feeNgn: Math.round(priceKobo / 100),
+              listingLimit,
+              durationDays,
+            };
+          }
+          if (!isAvailable) {
+            return null;
+          }
+        }
+      }
+    } catch {
+      // fallback to defaults
+    }
+  }
+
+  return LISTING_PACKAGES_SERVER[cleanId] ?? null;
+}
 
 function getHeader(req: ApiReq, name: string): string {
   const raw = req.headers[name.toLowerCase()];
@@ -133,7 +206,12 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
 
   const purposeRaw = typeof body.purpose === 'string' ? body.purpose.trim() : 'blue_tick_verification';
   const isPromotion = purposeRaw === 'product_promotion';
-  if (purposeRaw !== 'blue_tick_verification' && purposeRaw !== 'product_promotion') {
+  const isListingPackage = purposeRaw === 'listing_package';
+  if (
+    purposeRaw !== 'blue_tick_verification' &&
+    purposeRaw !== 'product_promotion' &&
+    purposeRaw !== 'listing_package'
+  ) {
     res.status(400).json({ error: 'Unsupported payment purpose.' });
     return;
   }
@@ -160,6 +238,9 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
   let feeNgn = BLUE_TICK_FEE_NGN;
   let feeKobo = BLUE_TICK_FEE_KOBO;
   let selectedPlan: { id: string; name: string; feeNgn: number; feeKobo: number; durationDays: number } | undefined;
+  let selectedListingPkg:
+    | { id: string; name: string; feeNgn: number; feeKobo: number; listingLimit: number; durationDays: number }
+    | undefined;
   let productIdRaw = '';
   let productTitleRaw = '';
 
@@ -182,9 +263,20 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
     }
     feeNgn = selectedPlan.feeNgn;
     feeKobo = selectedPlan.feeKobo;
+  } else if (isListingPackage) {
+    const packageIdRaw = typeof body.packageId === 'string' ? body.packageId.trim() : '';
+    const resolvedPkg = await resolveListingPackageFromServer(packageIdRaw);
+    if (!resolvedPkg) {
+      res.status(400).json({ error: 'Select a valid available listing package.' });
+      return;
+    }
+    selectedListingPkg = resolvedPkg;
+    feeNgn = resolvedPkg.feeNgn;
+    feeKobo = resolvedPkg.feeKobo;
   }
 
-  const txRef = `${isPromotion ? 'YP-PR' : 'YP-BT'}-${sanitizeIdPart(storeIdRaw)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const txRefPrefix = isPromotion ? 'YP-PR' : isListingPackage ? 'YP-LP' : 'YP-BT';
+  const txRef = `${txRefPrefix}-${sanitizeIdPart(storeIdRaw)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const secretKey = getSecretKey();
 
   if (!secretKey) {
@@ -195,7 +287,10 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
       feeNgn,
       feeKobo,
       planId: selectedPlan?.id,
-      durationDays: selectedPlan?.durationDays,
+      packageId: selectedListingPkg?.id,
+      packageName: selectedListingPkg?.name,
+      listingLimit: selectedListingPkg?.listingLimit,
+      durationDays: selectedPlan?.durationDays ?? selectedListingPkg?.durationDays,
       currency: 'NGN',
       message:
         'Flutterwave live payments are not configured yet. Add FLUTTERWAVE_SECRET_KEY in your hosting environment variables and redeploy.',
@@ -216,7 +311,7 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
   const redirectUrl = buildSafeRedirectUrl(
     req,
     body.redirectUrl,
-    isPromotion ? '/sell?tab=promote' : '/sell?tab=bluetick'
+    isPromotion ? '/sell?tab=promote' : isListingPackage ? '/sell?tab=products' : '/sell?tab=bluetick'
   );
   const safeName = (customerNameRaw || storeNameRaw).slice(0, 100);
   const safePhone = customerPhoneRaw.replace(/[^\d+]/g, '').slice(0, 20);
@@ -239,31 +334,49 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
           name: safeName,
           ...(safePhone ? { phonenumber: safePhone } : {}),
         },
-        customizations: isPromotion && selectedPlan
-          ? {
-              title: 'YardPlug Promote',
-              description: `${selectedPlan.name} (${selectedPlan.durationDays} days · ₦${feeNgn.toLocaleString('en-NG')}) for ${productTitleRaw}`,
-            }
-          : {
-              title: 'YardPlug Verified',
-              description: `Blue Tick verification review fee (₦${BLUE_TICK_FEE_NGN.toLocaleString('en-NG')}) for ${storeNameRaw}`,
-            },
-        meta: isPromotion && selectedPlan
-          ? {
-              purpose: 'product_promotion',
-              planId: selectedPlan.id,
-              durationDays: String(selectedPlan.durationDays),
-              expectedAmountNgn: String(selectedPlan.feeNgn),
-              storeId: storeIdRaw,
-              storeName: storeNameRaw,
-              productId: productIdRaw,
-              productTitle: productTitleRaw,
-            }
-          : {
-              purpose: 'blue_tick_verification',
-              storeId: storeIdRaw,
-              storeName: storeNameRaw,
-            },
+        customizations:
+          isPromotion && selectedPlan
+            ? {
+                title: 'YardPlug Promote',
+                description: `${selectedPlan.name} (${selectedPlan.durationDays} days · ₦${feeNgn.toLocaleString('en-NG')}) for ${productTitleRaw}`,
+              }
+            : isListingPackage && selectedListingPkg
+              ? {
+                  title: 'YardPlug Store Plan',
+                  description: `${selectedListingPkg.name} (up to ${selectedListingPkg.listingLimit} listings · ${selectedListingPkg.durationDays} days · ₦${feeNgn.toLocaleString('en-NG')}) for ${storeNameRaw}`,
+                }
+              : {
+                  title: 'YardPlug Verified',
+                  description: `Blue Tick verification review fee (₦${BLUE_TICK_FEE_NGN.toLocaleString('en-NG')}) for ${storeNameRaw}`,
+                },
+        meta:
+          isPromotion && selectedPlan
+            ? {
+                purpose: 'product_promotion',
+                planId: selectedPlan.id,
+                durationDays: String(selectedPlan.durationDays),
+                expectedAmountNgn: String(selectedPlan.feeNgn),
+                storeId: storeIdRaw,
+                storeName: storeNameRaw,
+                productId: productIdRaw,
+                productTitle: productTitleRaw,
+              }
+            : isListingPackage && selectedListingPkg
+              ? {
+                  purpose: 'listing_package',
+                  packageId: selectedListingPkg.id,
+                  packageName: selectedListingPkg.name,
+                  listingLimit: String(selectedListingPkg.listingLimit),
+                  durationDays: String(selectedListingPkg.durationDays),
+                  expectedAmountNgn: String(selectedListingPkg.feeNgn),
+                  storeId: storeIdRaw,
+                  storeName: storeNameRaw,
+                }
+              : {
+                  purpose: 'blue_tick_verification',
+                  storeId: storeIdRaw,
+                  storeName: storeNameRaw,
+                },
       }),
     });
 
@@ -304,7 +417,10 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
       feeNgn,
       feeKobo,
       planId: selectedPlan?.id,
-      durationDays: selectedPlan?.durationDays,
+      packageId: selectedListingPkg?.id,
+      packageName: selectedListingPkg?.name,
+      listingLimit: selectedListingPkg?.listingLimit,
+      durationDays: selectedPlan?.durationDays ?? selectedListingPkg?.durationDays,
       currency: 'NGN',
       message: 'Flutterwave checkout link created.',
     });

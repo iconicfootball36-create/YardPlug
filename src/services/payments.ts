@@ -48,6 +48,16 @@ export interface PromotionFlutterwaveInitRequest {
   redirectUrl?: string;
 }
 
+export interface ListingPackageFlutterwaveInitRequest {
+  storeId: string;
+  storeName: string;
+  packageId: string;
+  customerEmail: string;
+  customerName: string;
+  customerPhone?: string;
+  redirectUrl?: string;
+}
+
 export interface FlutterwaveInitResult {
   configured: boolean;
   provider: 'flutterwave';
@@ -56,6 +66,9 @@ export interface FlutterwaveInitResult {
   feeNgn?: number;
   feeKobo?: number;
   planId?: string;
+  packageId?: string;
+  packageName?: string;
+  listingLimit?: number;
   durationDays?: number;
   currency?: 'NGN';
   message: string;
@@ -70,6 +83,9 @@ export interface FlutterwaveVerifyResult {
   status: string;
   purpose?: string;
   planId?: string;
+  packageId?: string;
+  packageName?: string;
+  listingLimit?: number;
   productId?: string;
   durationDays?: number;
   reference?: string;
@@ -178,6 +194,9 @@ async function callFlutterwaveInitiate(payload: Record<string, unknown>): Promis
       feeNgn: typeof data?.feeNgn === 'number' ? data.feeNgn : undefined,
       feeKobo: typeof data?.feeKobo === 'number' ? data.feeKobo : undefined,
       planId: typeof data?.planId === 'string' ? data.planId : undefined,
+      packageId: typeof data?.packageId === 'string' ? data.packageId : undefined,
+      packageName: typeof data?.packageName === 'string' ? data.packageName : undefined,
+      listingLimit: typeof data?.listingLimit === 'number' ? data.listingLimit : undefined,
       durationDays: typeof data?.durationDays === 'number' ? data.durationDays : undefined,
       currency: data?.currency === 'NGN' ? 'NGN' : undefined,
       message: toErrorText(data?.message, 'Flutterwave checkout ready.'),
@@ -212,12 +231,22 @@ export async function initiatePromotionFlutterwavePayment(
   });
 }
 
+export async function initiateListingPackageFlutterwavePayment(
+  req: ListingPackageFlutterwaveInitRequest
+): Promise<FlutterwaveInitResult> {
+  return callFlutterwaveInitiate({
+    ...req,
+    purpose: 'listing_package',
+  });
+}
+
 export async function verifyFlutterwavePayment(params: {
   transactionId?: string;
   txRef?: string;
   storeId?: string;
-  purpose?: 'blue_tick_verification' | 'product_promotion';
+  purpose?: 'blue_tick_verification' | 'product_promotion' | 'listing_package';
   planId?: PromotionPlanId;
+  packageId?: string;
   productId?: string;
 }): Promise<FlutterwaveVerifyResult> {
   const qs = new URLSearchParams();
@@ -235,6 +264,9 @@ export async function verifyFlutterwavePayment(params: {
   }
   if (params.planId) {
     qs.set('plan_id', params.planId);
+  }
+  if (params.packageId?.trim()) {
+    qs.set('package_id', params.packageId.trim());
   }
   if (params.productId?.trim()) {
     qs.set('product_id', params.productId.trim());
@@ -271,6 +303,9 @@ export async function verifyFlutterwavePayment(params: {
       status: typeof data?.status === 'string' ? data.status : 'unknown',
       purpose: typeof data?.purpose === 'string' ? data.purpose : undefined,
       planId: typeof data?.planId === 'string' ? data.planId : undefined,
+      packageId: typeof data?.packageId === 'string' ? data.packageId : undefined,
+      packageName: typeof data?.packageName === 'string' ? data.packageName : undefined,
+      listingLimit: typeof data?.listingLimit === 'number' ? data.listingLimit : undefined,
       productId: typeof data?.productId === 'string' ? data.productId : undefined,
       durationDays: typeof data?.durationDays === 'number' ? data.durationDays : undefined,
       reference: typeof data?.reference === 'string' ? data.reference : undefined,

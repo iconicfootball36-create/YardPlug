@@ -6,10 +6,15 @@ import {
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
+  BarChart3,
   Bell,
+  Briefcase,
   Building2,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
   Clock,
   CreditCard,
   ExternalLink,
@@ -22,6 +27,8 @@ import {
   MailCheck,
   MapPin,
   MessageSquare,
+  Moon,
+  Package,
   Pencil,
   Phone,
   Plus,
@@ -29,11 +36,17 @@ import {
   Save,
   SearchCheck,
   ShieldAlert,
+  ShoppingBag,
+  SlidersHorizontal,
   Sparkles,
+  Star,
   Store,
+  Sun,
+  Sunset,
   Trash2,
   UploadCloud,
   User as UserIcon,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -44,6 +57,13 @@ import { ListingVisual } from '../../components/ListingVisual';
 import { DualPresenceBar } from '../../components/PresenceBadge';
 import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
 import {
+  FREE_LISTING_ALLOWANCE,
+  getEffectiveListingAllowance,
+  getStorePackageDaysRemaining,
+  isStorePackageActive,
+  resolveAvailableListingPackages,
+} from '../../constants/listingPackages';
+import {
   PROMOTION_PLANS,
   getEffectivePromotionStatus,
   getPromotionDaysRemaining,
@@ -53,6 +73,7 @@ import { usePresenceMap } from '../../hooks/usePresence';
 import {
   getFlutterwaveStatus,
   initiateBlueTickFlutterwavePayment,
+  initiateListingPackageFlutterwavePayment,
   initiatePromotionFlutterwavePayment,
   verifyFlutterwavePayment,
   type FlutterwaveVerifyResult,
@@ -66,15 +87,14 @@ import {
 } from '../../services/vendorEvidence';
 import type {
   CategorySlug,
+  ListingPackage,
   ListingStatus,
   Product,
-  PromotionPaymentMethod,
   PromotionPlanId,
   Service,
   VendorApplication,
   VendorEvidenceFile,
   VendorType,
-  VerificationPaymentMethod,
 } from '../../types/marketplace';
 import {
   BLUE_TICK_FEE_KOBO,
@@ -85,6 +105,7 @@ import {
   nairaToKobo,
 } from '../../utils/format';
 import { compressListingImage } from '../../utils/imageUpload';
+import { getStoreRatingStats } from '../../utils/ratings';
 import { isValidWhatsAppNumber } from '../../utils/whatsapp';
 
 type VendorTab = 'overview' | 'products' | 'services' | 'orders' | 'bookings' | 'promote' | 'bluetick' | 'settings';
@@ -107,6 +128,7 @@ export const SellPage: React.FC = () => {
     services,
     orders,
     bookings,
+    reviews,
     categories,
     submitVendorApplication,
     addVendorProduct,
@@ -117,6 +139,7 @@ export const SellPage: React.FC = () => {
     removeVendorService,
     updateOrderStatus,
     deleteOrder,
+    recordDirectSale,
     updateBookingStatus,
     updateStoreSettings,
     unreadCount,
@@ -127,6 +150,8 @@ export const SellPage: React.FC = () => {
     deletePromotion,
     logPromotionDirectSale,
     listingPackages,
+    listingPackagePurchases,
+    activateListingPackagePurchase,
     verificationRequests,
     submitBlueTickPayment,
     pushToast,
@@ -138,6 +163,7 @@ export const SellPage: React.FC = () => {
     const t = searchParams.get('tab');
     if (t === 'bluetick') return 'bluetick';
     if (t === 'promote') return 'promote';
+    if (t === 'products') return 'products';
     return 'overview';
   });
   const [editingApplication, setEditingApplication] = useState(false);
@@ -194,6 +220,15 @@ export const SellPage: React.FC = () => {
   const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(null);
   const [publishingProduct, setPublishingProduct] = useState(false);
   const [productFormError, setProductFormError] = useState<string | null>(null);
+  const [sellingProductId, setSellingProductId] = useState<string | null>(null);
+  const [saleQty, setSaleQty] = useState('1');
+  const [saleAmountNaira, setSaleAmountNaira] = useState('');
+  const [saleAmountEdited, setSaleAmountEdited] = useState(false);
+  const [saleBuyerName, setSaleBuyerName] = useState('');
+  const [saleMarkSoldOut, setSaleMarkSoldOut] = useState(false);
+  const [recordingSale, setRecordingSale] = useState(false);
+  const [showQuickSaleForm, setShowQuickSaleForm] = useState(false);
+  const [quickSaleProductId, setQuickSaleProductId] = useState('');
   const [publishingService, setPublishingService] = useState(false);
   const [serviceFormError, setServiceFormError] = useState<string | null>(null);
 
@@ -249,10 +284,8 @@ export const SellPage: React.FC = () => {
   const [promoProductId, setPromoProductId] = useState('');
   const [promoTitle, setPromoTitle] = useState('');
   const [promoPlanId, setPromoPlanId] = useState<PromotionPlanId>('promo_3d');
-  const [promoPayMethod, setPromoPayMethod] = useState<PromotionPaymentMethod>('flutterwave');
   const [promoPayRef, setPromoPayRef] = useState('');
   const [promoPayerName, setPromoPayerName] = useState(profile?.displayName || '');
-  const [promoProofUrl, setPromoProofUrl] = useState('');
   const [promoError, setPromoError] = useState<string | null>(null);
   const [submittingPromo, setSubmittingPromo] = useState(false);
   const [generatingPromoFlw, setGeneratingPromoFlw] = useState(false);
@@ -269,7 +302,6 @@ export const SellPage: React.FC = () => {
   const [savingDirectSale, setSavingDirectSale] = useState(false);
 
   // Paid YardPlug Verified / Blue Tick (₦1,000 review fee) state
-  const [blueTickMethod, setBlueTickMethod] = useState<VerificationPaymentMethod>('flutterwave_pending');
   const [blueTickRef, setBlueTickRef] = useState('');
   const [blueTickPayer, setBlueTickPayer] = useState(profile?.displayName || '');
   const [btFullName, setBtFullName] = useState(myApplication?.fullName || profile?.displayName || '');
@@ -278,7 +310,6 @@ export const SellPage: React.FC = () => {
   const [btIdDocUrl, setBtIdDocUrl] = useState('');
   const [btBizProofUrl, setBtBizProofUrl] = useState('');
   const [btCacNumber, setBtCacNumber] = useState(myApplication?.cacNumber || '');
-  const [blueTickProofUrl, setBlueTickProofUrl] = useState('');
   const [blueTickError, setBlueTickError] = useState<string | null>(null);
   const [submittingBlueTick, setSubmittingBlueTick] = useState(false);
   const [generatingFlwRef, setGeneratingFlwRef] = useState(false);
@@ -290,11 +321,26 @@ export const SellPage: React.FC = () => {
   const [flwVerifiedResult, setFlwVerifiedResult] = useState<FlutterwaveVerifyResult | null>(null);
   const handledFlwReturnRef = useRef<string>('');
 
+  // Listing Package Flutterwave upgrade state
+  const [selectedPkgId, setSelectedPkgId] = useState('');
+  const [pkgFlwLoadingId, setPkgFlwLoadingId] = useState<string | null>(null);
+  const [pkgFlwUrl, setPkgFlwUrl] = useState<string | null>(null);
+  const [pkgFlwTxRef, setPkgFlwTxRef] = useState('');
+  const [pkgFlwNote, setPkgFlwNote] = useState<string | null>(null);
+  const [pkgFlwError, setPkgFlwError] = useState<string | null>(null);
+  const [verifyingPkgFlw, setVerifyingPkgFlw] = useState(false);
+
+  // Overview hub UI state & smooth scroll targets
+  const [overviewStatusExpanded, setOverviewStatusExpanded] = useState(false);
+  const [overviewSection, setOverviewSection] = useState<'hub' | 'reviews' | 'insights'>('hub');
+  const listingPackagesRef = useRef<HTMLDivElement | null>(null);
+  const productFormRef = useRef<HTMLFormElement | null>(null);
+
   const isEmailVerified = Boolean(firebaseUser?.emailVerified || emailVerifiedLocal);
   const accountEmail = firebaseUser?.email || profile?.email || '';
 
   useEffect(() => {
-    if (tab !== 'bluetick' && tab !== 'promote') return;
+    if (tab !== 'bluetick' && tab !== 'promote' && tab !== 'products') return;
     let cancelled = false;
     void getFlutterwaveStatus().then((status) => {
       if (!cancelled) {
@@ -316,6 +362,8 @@ export const SellPage: React.FC = () => {
       setTab('bluetick');
     } else if (paramTab === 'promote') {
       setTab('promote');
+    } else if (paramTab === 'products') {
+      setTab('products');
     }
 
     if (!myStore || (!txRef && !transactionId)) return;
@@ -323,11 +371,91 @@ export const SellPage: React.FC = () => {
     if (handledFlwReturnRef.current === returnKey) return;
     handledFlwReturnRef.current = returnKey;
 
+    const isListingPkgReturn = paramTab === 'products' || txRef.startsWith('YP-LP-');
+    if (isListingPkgReturn) {
+      setTab('products');
+      if (txRef) {
+        setPkgFlwTxRef(txRef);
+      }
+      let draftPackageId: string | undefined;
+      try {
+        const rawDraft = window.sessionStorage.getItem('yp_lp_flw_draft');
+        if (rawDraft) {
+          const parsed = JSON.parse(rawDraft) as { packageId?: string };
+          if (parsed.packageId) {
+            draftPackageId = parsed.packageId;
+            setSelectedPkgId(parsed.packageId);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+
+      if (statusParam === 'cancelled' || statusParam === 'canceled') {
+        setPkgFlwNote('Flutterwave checkout was cancelled before payment completed.');
+        const next = new URLSearchParams(searchParams);
+        next.delete('status');
+        next.delete('transaction_id');
+        next.delete('tx_ref');
+        setSearchParams(next, { replace: true });
+        return;
+      }
+
+      setVerifyingPkgFlw(true);
+      setPkgFlwError(null);
+      setPkgFlwNote('Confirming your listing package payment with Flutterwave…');
+      void verifyFlutterwavePayment({
+        transactionId: transactionId || undefined,
+        txRef: txRef || undefined,
+        storeId: myStore.id,
+        purpose: 'listing_package',
+        packageId: draftPackageId,
+      })
+        .then(async (res) => {
+          setFlwConfigured(res.configured);
+          if (res.reference) {
+            setPkgFlwTxRef(res.reference);
+          }
+          const resolvedPkgId = res.packageId || draftPackageId || '';
+          if (resolvedPkgId) {
+            setSelectedPkgId(resolvedPkgId);
+          }
+          if (res.verified && res.reference && resolvedPkgId) {
+            const activated = await activateListingPackagePurchase({
+              packageId: resolvedPkgId,
+              paymentReference: res.reference,
+              flwTransactionId: res.transactionId,
+              payerName: res.payerName,
+            });
+            if (activated) {
+              setPkgFlwUrl(null);
+              setPkgFlwNote(null);
+              setPkgFlwTxRef('');
+              try {
+                window.sessionStorage.removeItem('yp_lp_flw_draft');
+              } catch {
+                // ignore
+              }
+            }
+          } else {
+            setPkgFlwNote(res.message || 'Could not confirm listing package payment yet.');
+          }
+        })
+        .finally(() => {
+          setVerifyingPkgFlw(false);
+          const next = new URLSearchParams(searchParams);
+          next.delete('status');
+          next.delete('transaction_id');
+          next.delete('tx_ref');
+          setSearchParams(next, { replace: true });
+        });
+      return;
+    }
+
     const isPromoReturn = paramTab === 'promote' || txRef.startsWith('YP-PR-');
 
     if (isPromoReturn) {
       setTab('promote');
-      setPromoPayMethod('flutterwave');
       if (txRef) {
         setPromoFlwTxRef(txRef);
         setPromoPayRef(txRef);
@@ -419,7 +547,6 @@ export const SellPage: React.FC = () => {
     }
 
     setTab('bluetick');
-    setBlueTickMethod('flutterwave_pending');
     if (txRef) {
       setFlwTxRef(txRef);
       setBlueTickRef(txRef);
@@ -473,7 +600,7 @@ export const SellPage: React.FC = () => {
         next.delete('tx_ref');
         setSearchParams(next, { replace: true });
       });
-  }, [myStore, pushToast, searchParams, setSearchParams]);
+  }, [activateListingPackagePurchase, myStore, pushToast, searchParams, setSearchParams]);
 
   const effectiveStatus = useMemo(() => {
     if (myStore?.status === 'suspended' || myApplication?.status === 'suspended') {
@@ -784,9 +911,18 @@ export const SellPage: React.FC = () => {
             </p>
           </div>
 
-          <p className="text-xs text-slate-600 leading-relaxed">
-            You cannot publish new listings or accept new orders or bookings while suspended. All existing order, booking, and payment records remain intact below for your reference.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              You cannot publish new listings or accept new orders or bookings while suspended. All existing order, booking, and payment records remain intact below for your reference.
+            </p>
+            <Link
+              to="/profile?section=help"
+              className="min-h-[38px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Chat with Support
+            </Link>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1628,6 +1764,14 @@ export const SellPage: React.FC = () => {
   if (!myStore) return null;
   const myProducts = products.filter((p) => p.storeId === myStore.id);
   const myServices = services.filter((s) => s.storeId === myStore.id);
+  const activeProductsCount = myProducts.filter((p) => p.status === 'active').length;
+  const pausedProductsCount = myProducts.length - activeProductsCount;
+  const effectiveListingAllowance = getEffectiveListingAllowance(myStore);
+  const availableListingPackages = resolveAvailableListingPackages(listingPackages);
+  const packageActive = isStorePackageActive(myStore);
+  const packageDaysLeft = getStorePackageDaysRemaining(myStore);
+  const myPkgPurchases = listingPackagePurchases.filter((p) => p.storeId === myStore.id);
+  const isAtProductLimit = activeProductsCount >= effectiveListingAllowance;
   const myOrders = orders.filter(
     (o) => o.storeId === myStore.id || (profile && o.vendorUid === profile.uid)
   );
@@ -1638,24 +1782,97 @@ export const SellPage: React.FC = () => {
     .filter((o) => o.status !== 'cancelled' && o.status !== 'rejected')
     .reduce((acc, o) => acc + o.totalKobo, 0);
   const pendingBookings = myBookings.filter((b) => b.status === 'requested').length;
+  const pendingOrdersCount = myOrders.filter((o) => o.status === 'pending').length;
+  const followersCount = Math.max(0, Math.trunc(Number(myStore.followersCount ?? 0)));
+  const storeRatingStats = getStoreRatingStats(myStore, myProducts, myServices, reviews);
+
+  const storePromotions = promotions.filter(
+    (p) => p.storeId === myStore.id || (profile && p.vendorUid === profile.uid)
+  );
+  const activePromotionsCount = storePromotions.filter(
+    (p) => getEffectivePromotionStatus(p) === 'active'
+  ).length;
+  const pendingPromotionsCount = storePromotions.filter(
+    (p) => getEffectivePromotionStatus(p) === 'pending'
+  ).length;
+  const totalPromoImpressions = storePromotions.reduce(
+    (acc, p) => acc + (p.impressionsCount || 0),
+    0
+  );
+  const totalPromoProductViews = storePromotions.reduce(
+    (acc, p) => acc + (p.productViewsCount || 0),
+    0
+  );
+  const totalPromoSalesCount = storePromotions.reduce((acc, p) => acc + (p.salesCount || 0), 0);
+  const totalPromoRevenueKobo = storePromotions.reduce(
+    (acc, p) => acc + (p.salesRevenueKobo || 0),
+    0
+  );
+
+  const storeProductById = new Map(myProducts.map((p) => [p.id, p]));
+  const storeServiceById = new Map(myServices.map((s) => [s.id, s]));
+  const storeRelatedReviews = reviews
+    .filter(
+      (r) =>
+        r.targetId === myStore.id ||
+        storeProductById.has(r.targetId) ||
+        storeServiceById.has(r.targetId)
+    )
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const currentHour = new Date().getHours();
+  const timeGreeting =
+    currentHour < 12 ? 'Good morning' : currentHour < 17 ? 'Good afternoon' : 'Good evening';
+
+  const scrollToRefAfterTabSwitch = (ref: React.RefObject<HTMLElement | null>) => {
+    window.setTimeout(() => {
+      ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
+
+  const openRecordSaleForProduct = (product: Product) => {
+    if (sellingProductId === product.id) {
+      setSellingProductId(null);
+      return;
+    }
+    setSellingProductId(product.id);
+    setSaleQty('1');
+    setSaleAmountNaira(String(Math.round(product.priceKobo / 100)));
+    setSaleAmountEdited(false);
+    setSaleBuyerName('');
+    setSaleMarkSoldOut(product.stock <= 1);
+  };
+
+  const handleSubmitRecordSale = async (product: Product) => {
+    const qty = Math.max(1, Math.round(Number(saleQty) || 1));
+    const amount = Number(saleAmountNaira);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      pushToast('Invalid sale amount', 'Enter the amount sold in Naira (greater than ₦0).', 'warning');
+      return;
+    }
+    setRecordingSale(true);
+    try {
+      const ok = await recordDirectSale({
+        productId: product.id,
+        quantity: qty,
+        amountNaira: amount,
+        buyerName: saleBuyerName.trim() || undefined,
+        markSoldOut: saleMarkSoldOut,
+      });
+      if (ok) {
+        setSellingProductId(null);
+        setShowQuickSaleForm(false);
+        setSaleBuyerName('');
+      }
+    } finally {
+      setRecordingSale(false);
+    }
+  };
   const myVerificationRequests = verificationRequests.filter((r) => r.storeId === myStore.id);
   const pendingBlueTickReq = myVerificationRequests.find((r) => r.status === 'pending') ?? null;
   const latestRejectedBlueTick = !pendingBlueTickReq
     ? myVerificationRequests.find((r) => r.status === 'rejected') ?? null
     : null;
-
-  const handleBlueTickProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setBlueTickError(null);
-    try {
-      const dataUrl = await compressListingImage(file);
-      setBlueTickProofUrl(dataUrl);
-    } catch (err) {
-      setBlueTickError(err instanceof Error ? err.message : 'Could not load receipt image.');
-    }
-  };
 
   const handleStartFlutterwaveCheckout = async () => {
     setGeneratingFlwRef(true);
@@ -1741,54 +1958,52 @@ export const SellPage: React.FC = () => {
     setBlueTickError(null);
     const cleanRef = blueTickRef.trim();
     if (cleanRef.length < 4) {
-      setBlueTickError('Enter a payment reference (at least 4 characters).');
+      setBlueTickError('Start Flutterwave checkout and complete payment first.');
       return;
     }
 
-    if (blueTickMethod === 'flutterwave_pending') {
-      if (flwConfigured === false) {
-        setBlueTickError(
-          'Live Flutterwave payments are not configured yet. Add FLUTTERWAVE_SECRET_KEY in Settings -> Secrets, or use Bank Transfer.'
-        );
-        return;
-      }
+    if (flwConfigured === false) {
+      setBlueTickError(
+        'Flutterwave checkout is not configured on the server yet. Please contact YardPlug Support.'
+      );
+      return;
+    }
 
-      const alreadyVerified =
-        flwVerifiedResult?.verified &&
-        (!flwVerifiedResult.reference || flwVerifiedResult.reference === cleanRef);
+    const alreadyVerified =
+      flwVerifiedResult?.verified &&
+      (!flwVerifiedResult.reference || flwVerifiedResult.reference === cleanRef);
 
-      if (!alreadyVerified) {
-        setSubmittingBlueTick(true);
-        try {
-          const check = await verifyFlutterwavePayment({
-            txRef: cleanRef,
-            storeId: myStore.id,
-          });
-          setFlwConfigured(check.configured);
-          setFlwVerifiedResult(check);
-          if (!check.configured) {
-            setBlueTickError(
-              'Live Flutterwave payments are not configured yet. Add FLUTTERWAVE_SECRET_KEY in Settings -> Secrets, or use Bank Transfer.'
-            );
-            return;
-          }
-          if (!check.verified) {
-            setFlwStatusNote(check.message);
-            setBlueTickError(
-              check.message || 'Please complete your ₦1,000 Flutterwave payment before submitting.'
-            );
-            return;
-          }
-        } finally {
-          setSubmittingBlueTick(false);
+    if (!alreadyVerified) {
+      setSubmittingBlueTick(true);
+      try {
+        const check = await verifyFlutterwavePayment({
+          txRef: cleanRef,
+          storeId: myStore.id,
+        });
+        setFlwConfigured(check.configured);
+        setFlwVerifiedResult(check);
+        if (!check.configured) {
+          setBlueTickError(
+            'Flutterwave checkout is not configured on the server yet. Please contact YardPlug Support.'
+          );
+          return;
         }
+        if (!check.verified) {
+          setFlwStatusNote(check.message);
+          setBlueTickError(
+            check.message || 'Please complete your ₦1,000 Flutterwave payment before submitting.'
+          );
+          return;
+        }
+      } finally {
+        setSubmittingBlueTick(false);
       }
     }
 
     setSubmittingBlueTick(true);
     try {
       const ok = await submitBlueTickPayment({
-        paymentMethod: blueTickMethod,
+        paymentMethod: 'flutterwave_pending',
         paymentReference: cleanRef,
         payerName: blueTickPayer.trim() || undefined,
         fullName: btFullName.trim() || undefined,
@@ -1797,11 +2012,9 @@ export const SellPage: React.FC = () => {
         idDocumentUrl: btIdDocUrl.trim() || undefined,
         businessProofUrl: btBizProofUrl.trim() || undefined,
         cacNumber: btCacNumber.trim() || undefined,
-        proofImageUrl: blueTickProofUrl.trim() || undefined,
       });
       if (ok) {
         setBlueTickRef('');
-        setBlueTickProofUrl('');
         setBtIdNumber('');
         setBtIdDocUrl('');
         setBtBizProofUrl('');
@@ -1932,6 +2145,22 @@ export const SellPage: React.FC = () => {
       return;
     }
 
+    if (!editingProductId && activeProductsCount >= effectiveListingAllowance) {
+      setProductFormError(
+        `You have reached your ${effectiveListingAllowance} active product limit. Upgrade your listing package above or pause an existing product.`
+      );
+      return;
+    }
+    if (editingProductId && pStatus === 'active') {
+      const existingProduct = myProducts.find((item) => item.id === editingProductId);
+      if (existingProduct && existingProduct.status !== 'active' && activeProductsCount >= effectiveListingAllowance) {
+        setProductFormError(
+          `Your store allows up to ${effectiveListingAllowance} active products. Upgrade your listing package above or pause another product first.`
+        );
+        return;
+      }
+    }
+
     setPublishingProduct(true);
     try {
       const ok = editingProductId
@@ -2058,9 +2287,23 @@ export const SellPage: React.FC = () => {
               )}
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35] truncate">{myStore.name}</h1>
-            <p className="text-xs font-medium text-slate-500">
-              {myStore.location} · {myStore.category}
-            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-slate-500">
+              <span>{myStore.location} · {myStore.category}</span>
+              <span className="inline-flex items-center gap-1 text-[#172C35] font-semibold tabular-nums">
+                <Users className="w-3.5 h-3.5 text-[#2457D6]" />
+                {followersCount} {followersCount === 1 ? 'follower' : 'followers'}
+              </span>
+              <span className="inline-flex items-center gap-1 text-[#172C35] font-semibold tabular-nums">
+                <Star
+                  className={`w-3.5 h-3.5 ${
+                    storeRatingStats.reviewCount > 0 ? 'fill-[#B8E34A] text-[#172C35]' : 'text-slate-300'
+                  }`}
+                />
+                {storeRatingStats.reviewCount > 0
+                  ? `${storeRatingStats.rating.toFixed(1)} (${storeRatingStats.reviewCount} ${storeRatingStats.reviewCount === 1 ? 'review' : 'reviews'})`
+                  : 'No reviews yet'}
+              </span>
+            </div>
             <p className="text-[11px] text-slate-400">
               {myStore.verified
                 ? 'Blue Tick Verified Seller active across your storefront, products, and services.'
@@ -2070,22 +2313,29 @@ export const SellPage: React.FC = () => {
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Link
+            to="/explore"
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <UserIcon className="w-3.5 h-3.5 text-[#2457D6]" />
+            Buyer view
+          </Link>
+          <Link
             to={`/stores/${myStore.id}`}
-            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50"
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50 whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5 text-[#2457D6]" />
             View store
           </Link>
           <Link
             to="/notifications"
-            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50"
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50 whitespace-nowrap"
           >
             <Bell className="w-4 h-4 text-[#2457D6]" />
             Alerts{unreadCount > 0 ? ` (${unreadCount})` : ''}
           </Link>
           <Link
             to="/messages"
-            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50"
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 hover:bg-slate-50 whitespace-nowrap"
           >
             <MessageSquare className="w-4 h-4 text-[#2457D6]" />
             Messages{unreadMessagesCount > 0 ? ` (${unreadMessagesCount})` : ''}
@@ -2110,11 +2360,16 @@ export const SellPage: React.FC = () => {
           <button
             key={key}
             type="button"
-            onClick={() => setTab(key)}
-            className={`min-h-[40px] px-4 rounded-xl border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+            onClick={() => {
+              setTab(key);
+              if (key === 'overview') {
+                setOverviewSection('hub');
+              }
+            }}
+            className={`min-h-[44px] px-4 rounded-xl border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
               tab === key
                 ? 'bg-[#172C35] text-white border-[#172C35]'
-                : 'bg-white text-slate-600 border-slate-200'
+                : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
             }`}
           >
             {label}
@@ -2123,131 +2378,1022 @@ export const SellPage: React.FC = () => {
       </div>
 
       {tab === 'overview' && (
-        <div className="space-y-6">
-          {myOrders.filter((o) => o.status === 'pending').length > 0 && (
-            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950 shadow-xs">
+        <div className="space-y-5">
+          {pendingOrdersCount > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950">
               <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center font-bold shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
                   <Bell className="w-5 h-5" />
                 </div>
                 <div>
-                  <p className="font-extrabold text-sm text-amber-900">
-                    🚨 {myOrders.filter((o) => o.status === 'pending').length} New Order(s) Awaiting Your Action!
+                  <p className="font-bold text-sm text-amber-950 tabular-nums">
+                    {pendingOrdersCount} new {pendingOrdersCount === 1 ? 'order' : 'orders'} awaiting action
                   </p>
-                  <p className="text-xs text-amber-800 mt-0.5">
-                    Customers have placed orders with your store. Review items and customer contact details.
+                  <p className="text-xs text-amber-900/90 mt-0.5">
+                    Review customer details and confirm pickup or delivery to keep your rating strong.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setTab('orders')}
-                className="min-h-[40px] px-4 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition-colors shrink-0 self-start sm:self-auto"
+                className="min-h-[44px] px-4 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
               >
-                View Incoming Orders
+                Review orders
               </button>
             </div>
           )}
 
           {(!myStore.enableWhatsAppContact || !myStore.whatsappPhone) && (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
                 <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                   <MessageSquare className="w-5 h-5" />
                 </div>
                 <div>
                   <p className="font-bold text-sm text-[#172C35]">
-                    Let buyers order on your WhatsApp
+                    Connect your store WhatsApp line
                   </p>
                   <p className="text-xs text-emerald-900 mt-0.5">
-                    Add your own WhatsApp number in Store Settings so buyers can message you directly from your products, services, and cart.
+                    Add your WhatsApp number in Settings so buyers can message or order directly from your listings.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setTab('settings')}
-                className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors shrink-0 self-start sm:self-auto"
+                className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
               >
-                Add WhatsApp number
+                Add WhatsApp
               </button>
             </div>
           )}
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="bg-white border border-slate-200 rounded-2xl p-5">
-              <p className="text-xs font-medium text-slate-500">Order volume</p>
-              <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">
-                {formatNaira(totalSalesKobo)}
-              </p>
+          {/* Greeting & Collapsible Store Status Bar */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#F4F6FA] text-[#172C35] flex items-center justify-center shrink-0">
+                  {currentHour < 12 ? (
+                    <Sun className="w-4 h-4 text-[#2457D6]" />
+                  ) : currentHour < 17 ? (
+                    <Sunset className="w-4 h-4 text-[#2457D6]" />
+                  ) : (
+                    <Moon className="w-4 h-4 text-[#2457D6]" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm sm:text-base font-extrabold text-[#172C35] truncate">
+                    {timeGreeting}, {myStore.name}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {myStore.status === 'active' ? 'Store active' : 'Store paused'} ·{' '}
+                    {myStore.verified ? 'Blue Tick verified' : 'Approved store'} ·{' '}
+                    {packageActive
+                      ? `${myStore.activePackageName || 'Paid plan'} (${packageDaysLeft}d left)`
+                      : `Free ${FREE_LISTING_ALLOWANCE}-slot plan`}
+                  </p>
+                </div>
+              </div>
+
+              {overviewSection !== 'hub' && (
+                <button
+                  type="button"
+                  onClick={() => setOverviewSection('hub')}
+                  className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-[#F4F6FA] text-xs font-bold text-[#172C35] hover:bg-slate-200/70 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Back to hub
+                </button>
+              )}
             </div>
-            <div className="bg-white border border-slate-200 rounded-2xl p-5">
-              <p className="text-xs font-medium text-slate-500">Total orders</p>
-              <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">
-                {myOrders.length}
-              </p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-2xl p-5">
-              <p className="text-xs font-medium text-slate-500">Active listings</p>
-              <p className="mt-2 text-2xl font-extrabold text-[#172C35] tabular-nums">
-                {myProducts.length + myServices.length}
-              </p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-2xl p-5">
-              <p className="text-xs font-medium text-slate-500">Pending bookings</p>
-              <p className="mt-2 text-2xl font-extrabold text-[#2457D6] tabular-nums">
-                {pendingBookings}
-              </p>
-            </div>
+
+            <button
+              type="button"
+              onClick={() => setOverviewStatusExpanded((prev) => !prev)}
+              aria-expanded={overviewStatusExpanded}
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-[#F8FAFC] hover:bg-slate-100/80 transition-colors flex items-center justify-between gap-3 text-left"
+            >
+              <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-[#172C35] min-w-0">
+                <Store className="w-4 h-4 text-[#2457D6] shrink-0" />
+                <span className="truncate">Store Status &amp; Verification</span>
+                <span className="text-xs font-normal text-slate-500 hidden sm:inline">
+                  · {overviewStatusExpanded ? 'Hide details' : 'Tap to view'}
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 shrink-0 transition-transform duration-200 ${
+                  overviewStatusExpanded ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {overviewStatusExpanded && (
+              <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 bg-white">
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-[#172C35]">Seller verification</p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {myStore.verified
+                        ? 'Blue Tick badge is live on your store and products.'
+                        : pendingBlueTickReq
+                          ? 'Blue Tick payment submitted and pending admin review.'
+                          : `Standard approved store · Unlock Blue Tick for ${formatNaira(BLUE_TICK_FEE_KOBO)}`}
+                    </p>
+                  </div>
+                  {!myStore.verified && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('bluetick')}
+                      className="min-h-[38px] px-3 rounded-lg bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3] whitespace-nowrap shrink-0"
+                    >
+                      {pendingBlueTickReq ? 'View status' : 'Get Blue Tick'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-[#172C35]">Product listing allowance</p>
+                    <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                      {activeProductsCount} of {effectiveListingAllowance} active slots used ·{' '}
+                      {packageActive
+                        ? `${myStore.activePackageName} expires in ${packageDaysLeft}d`
+                        : 'Free 5-slot tier'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab('products');
+                      scrollToRefAfterTabSwitch(listingPackagesRef);
+                    }}
+                    className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white text-xs font-bold text-[#172C35] hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    {packageActive ? 'Manage plan' : 'Upgrade'}
+                  </button>
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-[#172C35]">WhatsApp direct ordering</p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {myStore.enableWhatsAppContact && myStore.whatsappPhone
+                        ? `Enabled on ${myStore.whatsappPhone}`
+                        : 'Not enabled yet — add your number to receive WhatsApp chats'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('settings')}
+                    className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white text-xs font-bold text-[#172C35] hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    Edit settings
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-2xl p-6">
-            <h2 className="text-base font-bold text-[#172C35]">Earnings &amp; payout note</h2>
-            <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
-              YardPlug records payment verification and payouts strictly on the backend ledger (`payments`, `transactions`, `payouts`). No client-side balance or buyer wallet is maintained.
-            </p>
-          </div>
+          {overviewSection === 'hub' && (
+            <>
+              {/* Live Snapshot Strip (2-col mobile, 4-col desktop) */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <button
+                  type="button"
+                  onClick={() => setTab('products')}
+                  className="bg-white border border-slate-200 hover:border-[#2457D6]/40 rounded-2xl p-4 sm:p-5 text-left transition-colors flex flex-col justify-between gap-2.5 min-h-[112px]"
+                >
+                  <div className="flex items-center justify-between gap-2 w-full">
+                    <span className="text-xs font-semibold text-slate-500">Active Products</span>
+                    <div className="w-8 h-8 rounded-lg bg-[#F4F6FA] text-[#172C35] flex items-center justify-center shrink-0">
+                      <Package className="w-4 h-4" />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-2xl font-extrabold text-[#172C35] tabular-nums">
+                      {activeProductsCount}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      {pausedProductsCount > 0
+                        ? `${pausedProductsCount} paused · ${myServices.length} services`
+                        : `${myServices.length} services listed`}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('products');
+                    scrollToRefAfterTabSwitch(listingPackagesRef);
+                  }}
+                  className="bg-white border border-slate-200 hover:border-[#2457D6]/40 rounded-2xl p-4 sm:p-5 text-left transition-colors flex flex-col justify-between gap-2.5 min-h-[112px]"
+                >
+                  <div className="flex items-center justify-between gap-2 w-full">
+                    <span className="text-xs font-semibold text-slate-500">Product Limit</span>
+                    <div className="w-8 h-8 rounded-lg bg-[#F4F6FA] text-[#2457D6] flex items-center justify-center shrink-0">
+                      <CreditCard className="w-4 h-4" />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <p className="text-2xl font-extrabold text-[#172C35] tabular-nums">
+                      {activeProductsCount}{' '}
+                      <span className="text-sm font-bold text-slate-400">
+                        / {effectiveListingAllowance}
+                      </span>
+                    </p>
+                    <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          isAtProductLimit ? 'bg-amber-500' : 'bg-[#2457D6]'
+                        }`}
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            effectiveListingAllowance > 0
+                              ? Math.round((activeProductsCount / effectiveListingAllowance) * 100)
+                              : 0
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      {packageActive
+                        ? `${packageDaysLeft}d left on plan`
+                        : isAtProductLimit
+                          ? 'Limit reached · Tap to upgrade'
+                          : `${Math.max(0, effectiveListingAllowance - activeProductsCount)} free slots open`}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('orders')}
+                  className="bg-white border border-slate-200 hover:border-[#2457D6]/40 rounded-2xl p-4 sm:p-5 text-left transition-colors flex flex-col justify-between gap-2.5 min-h-[112px]"
+                >
+                  <div className="flex items-center justify-between gap-2 w-full">
+                    <span className="text-xs font-semibold text-slate-500">Order Volume</span>
+                    <div className="w-8 h-8 rounded-lg bg-[#F4F6FA] text-[#172C35] flex items-center justify-center shrink-0">
+                      <ShoppingBag className="w-4 h-4" />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-xl sm:text-2xl font-extrabold text-[#172C35] tabular-nums truncate">
+                      {formatNaira(totalSalesKobo)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      {myOrders.length} {myOrders.length === 1 ? 'order' : 'orders'} ·{' '}
+                      {pendingOrdersCount} pending
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setOverviewSection('reviews')}
+                  className="bg-white border border-slate-200 hover:border-[#2457D6]/40 rounded-2xl p-4 sm:p-5 text-left transition-colors flex flex-col justify-between gap-2.5 min-h-[112px]"
+                >
+                  <div className="flex items-center justify-between gap-2 w-full">
+                    <span className="text-xs font-semibold text-slate-500">Rating &amp; Reach</span>
+                    <div className="w-8 h-8 rounded-lg bg-[#F4F6FA] text-[#172C35] flex items-center justify-center shrink-0">
+                      <Star
+                        className={`w-4 h-4 ${
+                          storeRatingStats.reviewCount > 0
+                            ? 'fill-[#B8E34A] text-[#172C35]'
+                            : 'text-slate-400'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-2xl font-extrabold text-[#172C35] tabular-nums">
+                      {storeRatingStats.reviewCount > 0
+                        ? storeRatingStats.rating.toFixed(1)
+                        : '—'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      {storeRatingStats.reviewCount}{' '}
+                      {storeRatingStats.reviewCount === 1 ? 'review' : 'reviews'} ·{' '}
+                      {followersCount} {followersCount === 1 ? 'follower' : 'followers'}
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              {/* 2-Col Mobile / 5-Col Desktop Quick-Action Seller Hub */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-[#172C35]">Quick Actions</h3>
+                  <p className="text-xs text-slate-500">Tap any card to manage your shop</p>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-3.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetProductForm();
+                      setTab('products');
+                      scrollToRefAfterTabSwitch(productFormRef);
+                    }}
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#2457D6] text-white flex items-center justify-center shrink-0">
+                        <Plus className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Add Product</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                        {isAtProductLimit
+                          ? 'Slot limit reached · Manage or upgrade'
+                          : `List a new item · ${Math.max(0, effectiveListingAllowance - activeProductsCount)} slots left`}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setTab('products')}
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] text-[#172C35] group-hover:bg-[#172C35] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
+                        <Package className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Manage Products</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                        Edit, pause, or log sales · {myProducts.length} listed
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTab(pendingOrdersCount === 0 && pendingBookings > 0 ? 'bookings' : 'orders')
+                    }
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] text-[#172C35] group-hover:bg-[#172C35] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
+                        <ClipboardList className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Orders &amp; Requests</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                        {pendingOrdersCount + pendingBookings > 0
+                          ? `${pendingOrdersCount + pendingBookings} waiting for review`
+                          : `${myOrders.length} orders · ${myBookings.length} bookings`}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigate('/messages')}
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] text-[#172C35] group-hover:bg-[#172C35] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
+                        <MessageSquare className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Customer Messages</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                        {unreadMessagesCount > 0
+                          ? `${unreadMessagesCount} unread buyer ${unreadMessagesCount === 1 ? 'chat' : 'chats'}`
+                          : 'Reply to buyer inquiries'}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab('products');
+                      scrollToRefAfterTabSwitch(listingPackagesRef);
+                    }}
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] text-[#172C35] group-hover:bg-[#172C35] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
+                        <CreditCard className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Subscription &amp; Slots</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                        {packageActive
+                          ? `${myStore.activePackageName} · ${packageDaysLeft}d remaining`
+                          : '5 free slots · Upgrade from ₦500'}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setTab('promote')}
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] text-[#172C35] group-hover:bg-[#172C35] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
+                        <Sparkles className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Promote &amp; Boost</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                        {activePromotionsCount > 0
+                          ? `${activePromotionsCount} featured campaign${activePromotionsCount === 1 ? '' : 's'} live`
+                          : pendingPromotionsCount > 0
+                            ? `${pendingPromotionsCount} promo awaiting review`
+                            : 'Feature products from ₦500'}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOverviewSection('reviews')}
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] text-[#172C35] group-hover:bg-[#172C35] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
+                        <Star className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Ratings &amp; Reviews</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                        {storeRatingStats.reviewCount > 0
+                          ? `${storeRatingStats.rating.toFixed(1)} avg across ${storeRatingStats.reviewCount} reviews`
+                          : 'View customer feedback'}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOverviewSection('insights')}
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] text-[#172C35] group-hover:bg-[#172C35] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
+                        <BarChart3 className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Analytics &amp; Insights</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                        Sales volume, ad reach &amp; audience
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setTab('services')}
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] text-[#172C35] group-hover:bg-[#172C35] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
+                        <Briefcase className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Services &amp; Slots</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                        Manage bookable work · {myServices.length} active
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setTab('settings')}
+                    className="group bg-white border border-slate-200 hover:border-[#2457D6]/50 active:scale-[0.99] transition-all rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 min-h-[128px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] text-[#172C35] group-hover:bg-[#172C35] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
+                        <SlidersHorizontal className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#2457D6] transition-colors" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">Store Settings</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug">
+                        Logo, banner, hours &amp; WhatsApp
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {overviewSection === 'reviews' && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                <div>
+                  <h3 className="text-base sm:text-lg font-extrabold text-[#172C35]">
+                    Customer Ratings &amp; Reviews
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Buyer ratings left across your storefront, products, and services.
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="text-right">
+                    <p className="text-2xl font-extrabold text-[#172C35] tabular-nums">
+                      {storeRatingStats.reviewCount > 0
+                        ? storeRatingStats.rating.toFixed(1)
+                        : '—'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      {storeRatingStats.reviewCount}{' '}
+                      {storeRatingStats.reviewCount === 1 ? 'review' : 'reviews'}
+                    </p>
+                  </div>
+                  <div className="w-11 h-11 rounded-xl bg-[#F4F6FA] flex items-center justify-center shrink-0">
+                    <Star
+                      className={`w-5 h-5 ${
+                        storeRatingStats.reviewCount > 0
+                          ? 'fill-[#B8E34A] text-[#172C35]'
+                          : 'text-slate-300'
+                      }`}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {storeRelatedReviews.length === 0 ? (
+                <div className="py-8 text-center space-y-3">
+                  <p className="text-sm font-bold text-[#172C35]">No customer reviews yet</p>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    Once buyers rate your store or listings from your storefront and product pages, their scores and feedback will appear here.
+                  </p>
+                  <Link
+                    to={`/stores/${myStore.id}`}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#172C35] text-white text-xs font-bold hover:bg-[#102027]"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Preview public storefront
+                  </Link>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 bg-[#F8FAFC] border border-slate-100 rounded-xl p-3.5">
+                    {[5, 4, 3, 2, 1].map((stars) => {
+                      const count = storeRelatedReviews.filter(
+                        (r) => Math.round(Number(r.rating || 0)) === stars
+                      ).length;
+                      const pct = Math.round((count / storeRelatedReviews.length) * 100);
+                      return (
+                        <div key={stars} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs tabular-nums">
+                            <span className="font-bold text-[#172C35]">{stars} ★</span>
+                            <span className="text-slate-500">{count}</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#2457D6]"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="divide-y divide-slate-100">
+                    {storeRelatedReviews.map((rev) => {
+                      const prod = storeProductById.get(rev.targetId);
+                      const svc = storeServiceById.get(rev.targetId);
+                      const targetLabel = prod
+                        ? `Product · ${prod.title}`
+                        : svc
+                          ? `Service · ${svc.title}`
+                          : 'Storefront review';
+                      return (
+                        <div key={rev.id} className="py-3.5 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[#172C35]">
+                                {rev.authorName || 'YardPlug Buyer'}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">{targetLabel}</p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p className="text-xs font-extrabold text-[#172C35] tabular-nums inline-flex items-center gap-1">
+                                <Star className="w-3.5 h-3.5 fill-[#B8E34A] text-[#172C35]" />
+                                {Number(rev.rating || 0).toFixed(1)}
+                              </p>
+                              <p className="text-[11px] text-slate-400 tabular-nums">
+                                {formatDateUTC(rev.createdAt)}
+                              </p>
+                            </div>
+                          </div>
+                          {rev.comment && (
+                            <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                              {rev.comment}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {overviewSection === 'insights' && (() => {
+            const completedOrdersCount = myOrders.filter((o) => o.status === 'completed').length;
+            const directSaleOrdersCount = myOrders.filter(
+              (o) => o.source === 'direct_sale'
+            ).length;
+            const onlineOrdersCount = myOrders.length - directSaleOrdersCount;
+
+            return (
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                  <div>
+                    <h3 className="text-base sm:text-lg font-extrabold text-[#172C35]">
+                      Analytics &amp; Performance Insights
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Live figures computed from your YardPlug orders, promotions, and listings.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTab('promote')}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3] whitespace-nowrap"
+                    >
+                      Boost a product
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('products')}
+                      className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-[#172C35] hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      Manage catalog
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-1">
+                    <p className="text-xs font-medium text-slate-500">Order revenue</p>
+                    <p className="text-xl font-extrabold text-[#172C35] tabular-nums">
+                      {formatNaira(totalSalesKobo)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      {completedOrdersCount} completed · {pendingOrdersCount} pending
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-1">
+                    <p className="text-xs font-medium text-slate-500">Promoted ad views</p>
+                    <p className="text-xl font-extrabold text-[#172C35] tabular-nums">
+                      {totalPromoImpressions.toLocaleString('en-NG')}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      {totalPromoProductViews.toLocaleString('en-NG')} product opens
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-1">
+                    <p className="text-xs font-medium text-slate-500">Promoted sales</p>
+                    <p className="text-xl font-extrabold text-[#2457D6] tabular-nums">
+                      {totalPromoSalesCount.toLocaleString('en-NG')}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      {formatNaira(totalPromoRevenueKobo)} tracked ad revenue
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-1">
+                    <p className="text-xs font-medium text-slate-500">Store followers</p>
+                    <p className="text-xl font-extrabold text-[#172C35] tabular-nums">
+                      {followersCount.toLocaleString('en-NG')}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      {myBookings.length} service bookings
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 divide-y divide-slate-100">
+                  <div className="px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm">
+                    <span className="font-semibold text-[#172C35]">Order channel mix</span>
+                    <span className="text-slate-600 tabular-nums">
+                      {onlineOrdersCount} online checkout · {directSaleOrdersCount} direct logged
+                    </span>
+                  </div>
+                  <div className="px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm">
+                    <span className="font-semibold text-[#172C35]">Listing slot usage</span>
+                    <span className="text-slate-600 tabular-nums">
+                      {activeProductsCount} / {effectiveListingAllowance} active slots (
+                      {packageActive ? myStore.activePackageName : 'Free tier'})
+                    </span>
+                  </div>
+                  <div className="px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm">
+                    <span className="font-semibold text-[#172C35]">Buyer rating score</span>
+                    <span className="text-slate-600 tabular-nums">
+                      {storeRatingStats.reviewCount > 0
+                        ? `${storeRatingStats.rating.toFixed(1)} / 5.0 (${storeRatingStats.reviewCount} reviews)`
+                        : 'No buyer reviews recorded yet'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
-      {tab === 'products' && (
+      {tab === 'products' && (() => {
+        const handleStartListingPackageFlw = async (pkg: ListingPackage) => {
+          const email = accountEmail.trim();
+          if (!email) {
+            setPkgFlwError('A valid email address on your account is required for Flutterwave checkout.');
+            return;
+          }
+          setSelectedPkgId(pkg.id);
+          setPkgFlwLoadingId(pkg.id);
+          setPkgFlwError(null);
+          setPkgFlwNote(null);
+          try {
+            const res = await initiateListingPackageFlutterwavePayment({
+              storeId: myStore.id,
+              storeName: myStore.name,
+              packageId: pkg.id,
+              customerEmail: email,
+              customerName: profile?.displayName || myStore.name,
+              customerPhone: myApplication?.contactPhone || myStore.whatsappPhone || '',
+              redirectUrl: `${window.location.origin}/sell?tab=products`,
+            });
+            setFlwConfigured(res.configured);
+            if (res.error) {
+              setPkgFlwError(res.error);
+              return;
+            }
+            if (res.reference) {
+              setPkgFlwTxRef(res.reference);
+            }
+            try {
+              window.sessionStorage.setItem(
+                'yp_lp_flw_draft',
+                JSON.stringify({ packageId: pkg.id, txRef: res.reference })
+              );
+            } catch {
+              // ignore storage errors
+            }
+            if (!res.configured) {
+              setPkgFlwUrl(null);
+              setPkgFlwNote(res.message);
+              return;
+            }
+            if (res.paymentUrl) {
+              setPkgFlwUrl(res.paymentUrl);
+              setPkgFlwNote(
+                `Checkout ready for ${pkg.name} (${formatNaira(pkg.priceKobo)}). Complete payment on Flutterwave, then your ${pkg.listingLimit} listing slots unlock automatically.`
+              );
+            }
+          } finally {
+            setPkgFlwLoadingId(null);
+          }
+        };
+
+        const handleVerifyListingPackageFlw = async () => {
+          const refToCheck = pkgFlwTxRef.trim();
+          if (refToCheck.length < 4) {
+            setPkgFlwError('Click Upgrade with Flutterwave on a plan or enter your payment tx_ref first.');
+            return;
+          }
+          setVerifyingPkgFlw(true);
+          setPkgFlwError(null);
+          try {
+            const res = await verifyFlutterwavePayment({
+              txRef: refToCheck,
+              storeId: myStore.id,
+              purpose: 'listing_package',
+              packageId: selectedPkgId || undefined,
+            });
+            setFlwConfigured(res.configured);
+            if (res.reference) {
+              setPkgFlwTxRef(res.reference);
+            }
+            const resolvedPkgId = res.packageId || selectedPkgId;
+            if (res.verified && res.reference && resolvedPkgId) {
+              const activated = await activateListingPackagePurchase({
+                packageId: resolvedPkgId,
+                paymentReference: res.reference,
+                flwTransactionId: res.transactionId,
+                payerName: res.payerName,
+              });
+              if (activated) {
+                setPkgFlwUrl(null);
+                setPkgFlwNote(null);
+                setPkgFlwTxRef('');
+                try {
+                  window.sessionStorage.removeItem('yp_lp_flw_draft');
+                } catch {
+                  // ignore
+                }
+              }
+            } else {
+              setPkgFlwNote(res.message);
+            }
+          } finally {
+            setVerifyingPkgFlw(false);
+          }
+        };
+
+        return (
         <div className="space-y-5">
-          {/* Listing Allowance & Configurable Packages */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#172C35]">
-                <span>Listing Allowance</span>
-                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[#2457D6] tabular-nums">
-                  {myProducts.length} / {myStore.listingAllowance ?? 10} used
-                </span>
+          {/* Listing Allowance & Instant Flutterwave Upgrades */}
+          <div
+            ref={listingPackagesRef}
+            className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 scroll-mt-20"
+          >
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-[#172C35]">Product Listing Slots</span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-md text-xs font-bold tabular-nums ${
+                      isAtProductLimit
+                        ? 'bg-amber-100 text-amber-900'
+                        : 'bg-slate-100 text-[#2457D6]'
+                    }`}
+                  >
+                    {activeProductsCount} / {effectiveListingAllowance} active used
+                  </span>
+                  {packageActive ? (
+                    <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                      {myStore.activePackageName || 'Paid Plan'} · {packageDaysLeft}d left
+                    </span>
+                  ) : myStore.activePackageId && myStore.packageExpiresAt ? (
+                    <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                      Plan expired · Free {FREE_LISTING_ALLOWANCE}-slot limit active
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-600">
+                      Free Plan ({FREE_LISTING_ALLOWANCE} active listings)
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500">
+                  Every store gets <strong>{FREE_LISTING_ALLOWANCE} active product listings free</strong>. Pausing or deleting a product frees a slot immediately, or upgrade via Flutterwave for instant slot unlock based on your chosen plan.
+                  {pausedProductsCount > 0 ? ` (${pausedProductsCount} paused)` : ''}
+                </p>
               </div>
-              <p className="text-xs text-slate-500">
-                Basic store creation is free. Expand your listing limit anytime with optional admin-configured listing packages.
-              </p>
+              {effectiveListingAllowance > 0 && (
+                <div className="w-full md:w-48 shrink-0">
+                  <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        isAtProductLimit ? 'bg-amber-500' : 'bg-[#2457D6]'
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.round((activeProductsCount / effectiveListingAllowance) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
-            {listingPackages.filter((p) => p.isAvailable).length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {listingPackages
-                  .filter((p) => p.isAvailable)
-                  .map((pkg) => (
+
+            {pkgFlwError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{pkgFlwError}</span>
+              </div>
+            )}
+
+            {(pkgFlwNote || pkgFlwUrl) && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 space-y-2.5 text-xs">
+                {pkgFlwNote && <p className="text-[#172C35] font-medium">{pkgFlwNote}</p>}
+                <div className="flex flex-wrap items-center gap-2">
+                  {pkgFlwUrl && (
+                    <a
+                      href={pkgFlwUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[36px] px-4 rounded-xl bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3] inline-flex items-center gap-1.5"
+                    >
+                      Pay on Flutterwave <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                  {pkgFlwTxRef && (
+                    <button
+                      type="button"
+                      disabled={verifyingPkgFlw}
+                      onClick={() => void handleVerifyListingPackageFlw()}
+                      className="min-h-[36px] px-4 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 inline-flex items-center gap-1.5"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {verifyingPkgFlw ? 'Verifying…' : 'Verify & Unlock Slots'}
+                    </button>
+                  )}
+                  {pkgFlwTxRef && (
+                    <span className="text-[11px] font-mono text-slate-600">
+                      Ref: {pkgFlwTxRef}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {availableListingPackages.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {availableListingPackages.map((pkg) => {
+                  const isCurrentActive =
+                    packageActive && myStore.activePackageId === pkg.id;
+                  const isLoadingThis = pkgFlwLoadingId === pkg.id;
+                  return (
                     <div
                       key={pkg.id}
-                      className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs"
+                      className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 transition-colors ${
+                        isCurrentActive
+                          ? 'border-emerald-300 bg-emerald-50/40'
+                          : 'border-slate-200 bg-slate-50/70'
+                      }`}
                     >
-                      <p className="font-bold text-[#172C35]">
-                        {pkg.name} · <span className="text-[#2457D6]">{formatNaira(pkg.priceKobo)}</span>
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        Up to {pkg.listingLimit} listings · {pkg.durationDays} days
-                      </p>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-sm font-extrabold text-[#172C35]">{pkg.name}</p>
+                          <span className="text-sm font-extrabold text-[#2457D6] tabular-nums">
+                            {formatNaira(pkg.priceKobo)}
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold text-slate-700">
+                          Up to {pkg.listingLimit} active products · {pkg.durationDays} days
+                        </p>
+                        {pkg.description && (
+                          <p className="text-[11px] text-slate-500 leading-relaxed">{pkg.description}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={pkgFlwLoadingId !== null || verifyingPkgFlw}
+                        onClick={() => void handleStartListingPackageFlw(pkg)}
+                        className={`w-full min-h-[38px] px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 ${
+                          isCurrentActive
+                            ? 'border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50'
+                            : 'bg-[#172C35] text-white hover:bg-[#102027]'
+                        }`}
+                      >
+                        <CreditCard className="w-3.5 h-3.5" />
+                        {isLoadingThis
+                          ? 'Preparing checkout…'
+                          : isCurrentActive
+                            ? `Extend (+${pkg.durationDays}d)`
+                            : `Upgrade · ${formatNaira(pkg.priceKobo)}`}
+                      </button>
                     </div>
-                  ))}
+                  );
+                })}
+              </div>
+            )}
+
+            {myPkgPurchases.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                <span className="font-semibold text-slate-600">Last upgrade:</span>
+                <span>
+                  {myPkgPurchases[0].packageName} ({formatNaira(myPkgPurchases[0].amountKobo)}) · Ref{' '}
+                  <span className="font-mono">{myPkgPurchases[0].paymentReference}</span> · Paid{' '}
+                  {formatDateUTC(myPkgPurchases[0].createdAt)}
+                </span>
               </div>
             )}
           </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <form onSubmit={handleAddProduct} className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5">
+          <form
+            ref={productFormRef}
+            onSubmit={handleAddProduct}
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5 scroll-mt-20"
+          >
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold text-[#172C35] inline-flex items-center gap-2">
                 {editingProductId ? (
@@ -2380,10 +3526,15 @@ export const SellPage: React.FC = () => {
               />
             </div>
 
+            {!editingProductId && isAtProductLimit && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                You&apos;ve used all <strong>{effectiveListingAllowance}</strong> active product slots. Choose an upgrade plan above or pause an existing product to publish more.
+              </div>
+            )}
             <div className="flex gap-2">
               <button
                 type="submit"
-                disabled={publishingProduct}
+                disabled={publishingProduct || (!editingProductId && isAtProductLimit)}
                 className="flex-1 min-h-[44px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] disabled:opacity-60"
               >
                 {publishingProduct
@@ -2411,76 +3562,182 @@ export const SellPage: React.FC = () => {
               <p className="p-6 text-sm text-slate-500">No products yet.</p>
             ) : (
               myProducts.map((p) => (
-                <div key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-100 shrink-0 border border-slate-200/80">
-                      <ListingVisual src={p.imageUrl} alt={p.title} variant={p.visualVariant} />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-[#172C35] truncate">{p.title}</p>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        {formatNaira(p.priceKobo)} · {p.stock} in stock ·{' '}
-                        <span className={p.status === 'active' ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
-                          {p.status}
-                        </span>
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handlePromoteListing(p.title, p.id)}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#2457D6] hover:bg-blue-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" /> Promote
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => startEditProduct(p)}
-                      aria-label={`Edit ${p.title}`}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#172C35] hover:bg-slate-50 inline-flex items-center gap-1"
-                    >
-                      <Pencil className="w-3.5 h-3.5" /> Edit
-                    </button>
-                    {confirmDeleteProductId === p.id ? (
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const deleted = await removeVendorProduct(p.id);
-                            if (deleted && editingProductId === p.id) resetProductForm();
-                            setConfirmDeleteProductId(null);
-                          }}
-                          className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700"
-                        >
-                          Delete
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteProductId(null)}
-                          className="min-h-[34px] px-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                        >
-                          Cancel
-                        </button>
+                <div key={p.id} className="p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-100 shrink-0 border border-slate-200/80">
+                        <ListingVisual src={p.imageUrl} alt={p.title} variant={p.visualVariant} />
                       </div>
-                    ) : (
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#172C35] truncate">{p.title}</p>
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {formatNaira(p.priceKobo)} · {p.stock > 0 ? `${p.stock} in stock` : 'Sold out'} ·{' '}
+                          <span className={p.status === 'active' ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                            {p.status}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteProductId(p.id)}
-                        aria-label={`Delete ${p.title}`}
-                        className="p-2 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50"
+                        onClick={() => openRecordSaleForProduct(p)}
+                        className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                          sellingProductId === p.id
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        }`}
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <ShoppingBag className="w-3.5 h-3.5" /> Mark Sold
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => handlePromoteListing(p.title, p.id)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#2457D6] hover:bg-blue-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" /> Promote
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditProduct(p)}
+                        aria-label={`Edit ${p.title}`}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#172C35] hover:bg-slate-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <Pencil className="w-3.5 h-3.5" /> Edit
+                      </button>
+                      {confirmDeleteProductId === p.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const deleted = await removeVendorProduct(p.id);
+                              if (deleted && editingProductId === p.id) resetProductForm();
+                              setConfirmDeleteProductId(null);
+                            }}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProductId(null)}
+                            className="min-h-[34px] px-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteProductId(p.id)}
+                          aria-label={`Delete ${p.title}`}
+                          className="p-2 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {sellingProductId === p.id && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-bold text-emerald-950">
+                          Record sale for &ldquo;{p.title}&rdquo;
+                        </p>
+                        <span className="text-[11px] text-emerald-800">
+                          Updates Order Volume &amp; Total Orders
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Quantity sold
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={500}
+                            value={saleQty}
+                            onChange={(e) => {
+                              const nextQtyStr = e.target.value;
+                              setSaleQty(nextQtyStr);
+                              if (!saleAmountEdited) {
+                                const q = Math.max(1, Math.round(Number(nextQtyStr) || 1));
+                                setSaleAmountNaira(String(Math.round((p.priceKobo * q) / 100)));
+                              }
+                            }}
+                            className="w-full min-h-[38px] px-3 rounded-lg border border-emerald-200 bg-white text-xs tabular-nums focus:border-[#2457D6] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Amount sold for (₦)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={saleAmountNaira}
+                            onChange={(e) => {
+                              setSaleAmountEdited(true);
+                              setSaleAmountNaira(e.target.value);
+                            }}
+                            placeholder={String(Math.round(p.priceKobo / 100))}
+                            className="w-full min-h-[38px] px-3 rounded-lg border border-emerald-200 bg-white text-xs font-semibold tabular-nums focus:border-[#2457D6] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Buyer name / note (optional)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={saleBuyerName}
+                            onChange={(e) => setSaleBuyerName(e.target.value)}
+                            placeholder="e.g. WhatsApp buyer"
+                            className="w-full min-h-[38px] px-3 rounded-lg border border-emerald-200 bg-white text-xs focus:border-[#2457D6] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+                        <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={saleMarkSoldOut}
+                            onChange={(e) => setSaleMarkSoldOut(e.target.checked)}
+                            className="accent-emerald-600 rounded"
+                          />
+                          Mark product sold out (0 left in stock)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSellingProductId(null)}
+                            className="min-h-[36px] px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={recordingSale}
+                            onClick={() => void handleSubmitRecordSale(p)}
+                            className="min-h-[36px] px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
+                          >
+                            {recordingSale ? 'Saving...' : 'Save sale'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))
             )}
           </div>
         </div>
         </div>
-      )}
+        );
+      })()}
 
       {tab === 'services' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -2773,10 +4030,137 @@ export const SellPage: React.FC = () => {
                 Completed ({myOrders.filter((o) => o.status === 'completed').length})
               </button>
             </div>
-            <span className="text-xs text-slate-500 font-medium self-end sm:self-auto">
-              Total Revenue: <strong className="text-[#172C35]">{formatNaira(totalSalesKobo)}</strong>
-            </span>
+            <div className="flex flex-wrap items-center gap-3 self-end sm:self-auto">
+              <span className="text-xs text-slate-500 font-medium">
+                Order Volume: <strong className="text-[#172C35] tabular-nums">{formatNaira(totalSalesKobo)}</strong>
+              </span>
+              {myProducts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!showQuickSaleForm) {
+                      const firstProd = myProducts[0];
+                      setQuickSaleProductId(firstProd.id);
+                      setSaleQty('1');
+                      setSaleAmountNaira(String(Math.round(firstProd.priceKobo / 100)));
+                      setSaleAmountEdited(false);
+                      setSaleBuyerName('');
+                      setSaleMarkSoldOut(firstProd.stock <= 1);
+                    }
+                    setShowQuickSaleForm((v) => !v);
+                  }}
+                  className="min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Record Sale
+                </button>
+              )}
+            </div>
           </div>
+
+          {showQuickSaleForm && myProducts.length > 0 && (() => {
+            const targetProd = myProducts.find((p) => p.id === quickSaleProductId) || myProducts[0];
+            return (
+              <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-bold text-sm text-emerald-950">Record completed sale (WhatsApp / in-person)</p>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickSaleForm(false)}
+                    className="text-xs font-semibold text-slate-500 hover:text-[#172C35]"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Product</label>
+                    <select
+                      value={targetProd.id}
+                      onChange={(e) => {
+                        const next = myProducts.find((p) => p.id === e.target.value);
+                        setQuickSaleProductId(e.target.value);
+                        if (next) {
+                          setSaleQty('1');
+                          setSaleAmountNaira(String(Math.round(next.priceKobo / 100)));
+                          setSaleAmountEdited(false);
+                          setSaleMarkSoldOut(next.stock <= 1);
+                        }
+                      }}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-emerald-200 bg-white text-xs"
+                    >
+                      {myProducts.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.title} ({formatNaira(p.priceKobo)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Quantity sold</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={saleQty}
+                      onChange={(e) => {
+                        const nextQtyStr = e.target.value;
+                        setSaleQty(nextQtyStr);
+                        if (!saleAmountEdited) {
+                          const q = Math.max(1, Math.round(Number(nextQtyStr) || 1));
+                          setSaleAmountNaira(String(Math.round((targetProd.priceKobo * q) / 100)));
+                        }
+                      }}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-emerald-200 bg-white text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Amount sold for (₦)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={saleAmountNaira}
+                      onChange={(e) => {
+                        setSaleAmountEdited(true);
+                        setSaleAmountNaira(e.target.value);
+                      }}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-emerald-200 bg-white text-xs font-semibold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Buyer name / note</label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={saleBuyerName}
+                      onChange={(e) => setSaleBuyerName(e.target.value)}
+                      placeholder="e.g. WhatsApp buyer"
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-emerald-200 bg-white text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={saleMarkSoldOut}
+                      onChange={(e) => setSaleMarkSoldOut(e.target.checked)}
+                      className="accent-emerald-600 rounded"
+                    />
+                    Mark product sold out (0 left in stock)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={recordingSale}
+                    onClick={() => void handleSubmitRecordSale(targetProd)}
+                    className="min-h-[38px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
+                  >
+                    {recordingSale ? 'Saving...' : 'Save completed sale'}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 shadow-xs">
             {myOrders.length === 0 ? (
@@ -2791,6 +4175,7 @@ export const SellPage: React.FC = () => {
                 })
                 .map((order) => {
                   const isPaid = order.paymentStatus === 'verified';
+                  const isDirectSale = order.source === 'direct_sale';
                   const isPickup = order.fulfillment === 'pickup';
                   const codeVal = pickupCodeInput[order.id] || '';
 
@@ -2806,7 +4191,7 @@ export const SellPage: React.FC = () => {
                               #{order.id.slice(-6).toUpperCase()}
                             </span>
                             <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 capitalize font-medium">
-                              {order.fulfillment}
+                              {isDirectSale ? 'direct sale' : order.fulfillment}
                             </span>
                             <span
                               className={`text-xs px-2.5 py-0.5 rounded-full font-bold ${
@@ -2817,11 +4202,13 @@ export const SellPage: React.FC = () => {
                                     : 'bg-blue-100 text-blue-900'
                               }`}
                             >
-                              {isPaid
-                                ? '✓ Paid (Flutterwave)'
-                                : order.paymentMethod === 'pay_online'
-                                  ? '⏳ Awaiting Online Payment'
-                                  : '📦 Pay on Pickup'}
+                              {isDirectSale
+                                ? '✓ Recorded Sale'
+                                : isPaid
+                                  ? '✓ Paid (Flutterwave)'
+                                  : order.paymentMethod === 'pay_online'
+                                    ? '⏳ Awaiting Payment'
+                                    : '📦 Pay on Pickup'}
                             </span>
                           </div>
                           <p className="text-xs text-slate-600 flex items-center gap-2">
@@ -3205,19 +4592,6 @@ export const SellPage: React.FC = () => {
           }
         };
 
-        const handlePromoProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-          const file = e.target.files?.[0];
-          e.target.value = '';
-          if (!file) return;
-          setPromoError(null);
-          try {
-            const dataUrl = await compressListingImage(file);
-            setPromoProofUrl(dataUrl);
-          } catch (err) {
-            setPromoError(err instanceof Error ? err.message : 'Could not load receipt image.');
-          }
-        };
-
         const handleSubmitPromotionForm = async (e: React.FormEvent) => {
           e.preventDefault();
           setPromoError(null);
@@ -3228,52 +4602,49 @@ export const SellPage: React.FC = () => {
           }
           const cleanRef = promoPayRef.trim();
           if (cleanRef.length < 4) {
+            setPromoError('Start Flutterwave checkout and complete payment first.');
+            return;
+          }
+
+          if (flwConfigured === false) {
             setPromoError(
-              promoPayMethod === 'flutterwave'
-                ? 'Start Flutterwave checkout and complete payment first.'
-                : 'Enter your bank transfer reference (at least 4 characters).'
+              'Flutterwave payments are not configured on the server yet. Please contact YardPlug Support.'
             );
             return;
           }
 
           let verifiedTransactionId = promoFlwVerified?.transactionId;
-          if (promoPayMethod === 'flutterwave') {
-            if (flwConfigured === false) {
-              setPromoError(
-                'Live Flutterwave payments are not configured yet. Add FLUTTERWAVE_SECRET_KEY in Settings, or use Bank Transfer.'
-              );
-              return;
-            }
-            const alreadyVerified =
-              promoFlwVerified?.verified &&
-              (!promoFlwVerified.reference || promoFlwVerified.reference === cleanRef);
-            if (!alreadyVerified) {
-              setSubmittingPromo(true);
-              try {
-                const check = await verifyFlutterwavePayment({
-                  txRef: cleanRef,
-                  storeId: myStore.id,
-                  purpose: 'product_promotion',
-                  planId: selectedPlan.id,
-                  productId: targetProduct.id,
-                });
-                setFlwConfigured(check.configured);
-                setPromoFlwVerified(check);
-                if (!check.configured) {
-                  setPromoError('Live Flutterwave payments are not configured yet. Use Bank Transfer instead.');
-                  return;
-                }
-                if (!check.verified) {
-                  setPromoFlwNote(check.message);
-                  setPromoError(
-                    check.message || `Complete your ${formatNaira(selectedPlan.budgetKobo)} Flutterwave payment first.`
-                  );
-                  return;
-                }
-                verifiedTransactionId = check.transactionId;
-              } finally {
-                setSubmittingPromo(false);
+          const alreadyVerified =
+            promoFlwVerified?.verified &&
+            (!promoFlwVerified.reference || promoFlwVerified.reference === cleanRef);
+          if (!alreadyVerified) {
+            setSubmittingPromo(true);
+            try {
+              const check = await verifyFlutterwavePayment({
+                txRef: cleanRef,
+                storeId: myStore.id,
+                purpose: 'product_promotion',
+                planId: selectedPlan.id,
+                productId: targetProduct.id,
+              });
+              setFlwConfigured(check.configured);
+              setPromoFlwVerified(check);
+              if (!check.configured) {
+                setPromoError(
+                  'Flutterwave payments are not configured on the server yet. Please contact YardPlug Support.'
+                );
+                return;
               }
+              if (!check.verified) {
+                setPromoFlwNote(check.message);
+                setPromoError(
+                  check.message || `Complete your ${formatNaira(selectedPlan.budgetKobo)} Flutterwave payment first.`
+                );
+                return;
+              }
+              verifiedTransactionId = check.transactionId;
+            } finally {
+              setSubmittingPromo(false);
             }
           }
 
@@ -3281,14 +4652,11 @@ export const SellPage: React.FC = () => {
           try {
             const payload = {
               planId: selectedPlan.id,
-              paymentMethod: promoPayMethod,
-              paymentStatus: (promoPayMethod === 'flutterwave' ? 'paid' : 'pending_verification') as
-                | 'paid'
-                | 'pending_verification',
+              paymentMethod: 'flutterwave' as const,
+              paymentStatus: 'paid' as const,
               paymentReference: cleanRef,
               flwTransactionId: verifiedTransactionId,
               payerName: promoPayerName.trim() || undefined,
-              proofImageUrl: promoProofUrl.trim() || undefined,
             };
 
             const ok = renewingPromoId
@@ -3304,7 +4672,6 @@ export const SellPage: React.FC = () => {
             if (ok) {
               setRenewingPromoId(null);
               setPromoPayRef('');
-              setPromoProofUrl('');
               setPromoFlwUrl(null);
               setPromoFlwTxRef('');
               setPromoFlwNote(null);
@@ -3445,146 +4812,74 @@ export const SellPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div>
-                    <p className="text-xs font-medium text-slate-600 mb-2">Payment method</p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPromoPayMethod('flutterwave')}
-                        className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 ${
-                          promoPayMethod === 'flutterwave'
-                            ? 'bg-[#172C35] text-white border-[#172C35]'
-                            : 'bg-white text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        <CreditCard className="w-3.5 h-3.5" /> Flutterwave / Card
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPromoPayMethod('bank_transfer')}
-                        className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 ${
-                          promoPayMethod === 'bank_transfer'
-                            ? 'bg-[#172C35] text-white border-[#172C35]'
-                            : 'bg-white text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        <Building2 className="w-3.5 h-3.5" /> Bank Transfer
-                      </button>
+                  <div className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[#172C35] inline-flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-[#2457D6]" />
+                        Flutterwave Checkout · {selectedPlan.name} ({selectedPlan.durationDays} days)
+                      </span>
+                      <span className="font-extrabold text-[#2457D6] tabular-nums">
+                        {formatNaira(selectedPlan.budgetKobo)}
+                      </span>
                     </div>
-                  </div>
 
-                  {promoPayMethod === 'flutterwave' ? (
-                    <div className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3.5 space-y-3">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-[#172C35]">
-                          {selectedPlan.name} ({selectedPlan.durationDays} days)
-                        </span>
-                        <span className="font-extrabold text-[#2457D6] tabular-nums">
-                          {formatNaira(selectedPlan.budgetKobo)}
-                        </span>
+                    {promoFlwVerified?.verified ? (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 space-y-1">
+                        <p className="font-bold inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          Flutterwave payment confirmed ({formatNaira((promoFlwVerified.amountNgn || selectedPlan.budgetNgn) * 100)})
+                        </p>
+                        <p className="text-[11px] tabular-nums">Ref: {promoPayRef}</p>
                       </div>
-
-                      {promoFlwVerified?.verified ? (
-                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 space-y-1">
-                          <p className="font-bold inline-flex items-center gap-1.5">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                            Flutterwave payment confirmed ({formatNaira((promoFlwVerified.amountNgn || selectedPlan.budgetNgn) * 100)})
-                          </p>
-                          <p className="text-[11px] tabular-nums">Ref: {promoPayRef}</p>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              disabled={generatingPromoFlw}
-                              onClick={() => void handleStartPromoFlw(resolvedProduct, renewingPromoId)}
-                              className="min-h-[38px] px-3.5 rounded-xl bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3] disabled:opacity-50 whitespace-nowrap shrink-0"
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={generatingPromoFlw}
+                            onClick={() => void handleStartPromoFlw(resolvedProduct, renewingPromoId)}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-[#2457D6] text-white text-xs font-bold hover:bg-[#1B46B3] disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            {generatingPromoFlw
+                              ? 'Starting checkout...'
+                              : `Pay ${formatNaira(selectedPlan.budgetKobo)} on Flutterwave`}
+                          </button>
+                          {promoFlwUrl && (
+                            <a
+                              href={promoFlwUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[38px] px-3.5 rounded-xl bg-[#B8E34A] text-[#172C35] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                             >
-                              {generatingPromoFlw
-                                ? 'Starting checkout...'
-                                : `Pay ${formatNaira(selectedPlan.budgetKobo)} on Flutterwave`}
-                            </button>
-                            {promoFlwUrl && (
-                              <a
-                                href={promoFlwUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="min-h-[38px] px-3.5 rounded-xl bg-[#B8E34A] text-[#172C35] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                              >
-                                Open checkout <ExternalLink className="w-3.5 h-3.5" />
-                              </a>
-                            )}
-                          </div>
-                          {promoFlwNote && (
-                            <p className="text-[11px] text-slate-600 leading-relaxed">{promoFlwNote}</p>
+                              Open checkout <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
                           )}
-                          <div className="flex gap-2 items-center">
-                            <input
-                              value={promoPayRef}
-                              onChange={(e) => {
-                                setPromoPayRef(e.target.value);
-                                setPromoFlwTxRef(e.target.value);
-                              }}
-                              placeholder="Transaction reference (tx_ref)"
-                              className="flex-1 min-w-0 min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs tabular-nums"
-                            />
-                            <button
-                              type="button"
-                              disabled={verifyingPromoFlw}
-                              onClick={() => void handleVerifyPromoFlw(resolvedProduct?.id)}
-                              className="min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-[#172C35] hover:bg-slate-50 whitespace-nowrap shrink-0"
-                            >
-                              {verifyingPromoFlw ? 'Checking...' : "I've paid · Verify"}
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3.5 space-y-2.5 text-xs">
-                      <p className="font-semibold text-[#172C35]">
-                        Transfer {formatNaira(selectedPlan.budgetKobo)} ({selectedPlan.durationDays} days)
-                      </p>
-                      <p className="text-slate-600 leading-relaxed">
-                        Use your store name (<strong>{myStore.name}</strong>) as transfer narration, then paste your transfer reference below for admin confirmation.
-                      </p>
-                      <input
-                        value={promoPayerName}
-                        onChange={(e) => setPromoPayerName(e.target.value)}
-                        placeholder="Payer / account name (optional)"
-                        maxLength={100}
-                        className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs"
-                      />
-                      <input
-                        required
-                        minLength={4}
-                        maxLength={120}
-                        value={promoPayRef}
-                        onChange={(e) => setPromoPayRef(e.target.value)}
-                        placeholder="Transfer / session reference *"
-                        className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs"
-                      />
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Payment receipt screenshot (optional)
-                        </label>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) => void handlePromoProofUpload(e)}
-                          className="block w-full text-[11px] text-slate-600"
-                        />
-                        {promoProofUrl && (
-                          <img
-                            src={promoProofUrl}
-                            alt="Uploaded payment receipt"
-                            className="mt-2 h-20 rounded-lg object-cover border border-slate-200"
-                          />
+                        </div>
+                        {promoFlwNote && (
+                          <p className="text-[11px] text-slate-600 leading-relaxed">{promoFlwNote}</p>
                         )}
-                      </div>
-                    </div>
-                  )}
+                        <div className="flex gap-2 items-center">
+                          <input
+                            value={promoPayRef}
+                            onChange={(e) => {
+                              setPromoPayRef(e.target.value);
+                              setPromoFlwTxRef(e.target.value);
+                            }}
+                            placeholder="Flutterwave reference (tx_ref)"
+                            className="flex-1 min-w-0 min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            disabled={verifyingPromoFlw}
+                            onClick={() => void handleVerifyPromoFlw(resolvedProduct?.id)}
+                            className="min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-[#172C35] hover:bg-slate-50 whitespace-nowrap shrink-0"
+                          >
+                            {verifyingPromoFlw ? 'Checking...' : "I've paid · Verify"}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
 
                   <button
                     type="submit"
@@ -3658,7 +4953,7 @@ export const SellPage: React.FC = () => {
                               {promo.renewalCount ? ` · Renewed ×${promo.renewalCount}` : ''}
                             </p>
                             <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                              {promo.paymentMethod === 'flutterwave' ? 'Flutterwave' : 'Bank Transfer'}
+                              Flutterwave / Card
                               {promo.paymentReference ? ` · Ref: ${promo.paymentReference}` : ''}
                               {promo.expiresAt && effectiveStatus === 'active'
                                 ? ` · Live until ${formatDateUTC(promo.expiresAt)} (${daysLeft}d left)`
@@ -3880,7 +5175,7 @@ export const SellPage: React.FC = () => {
                 <p>
                   <span className="text-slate-500">Method:</span>{' '}
                   <span className="font-semibold text-[#172C35]">
-                    {pendingBlueTickReq.paymentMethod === 'bank_transfer' ? 'Bank transfer' : 'Flutterwave / Card'}
+                    Flutterwave / Card
                   </span>
                 </p>
                 <p>
@@ -3947,50 +5242,14 @@ export const SellPage: React.FC = () => {
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <span className="block text-xs font-medium text-slate-600">Payment method</span>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setBlueTickMethod('flutterwave_pending')}
-                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                      blueTickMethod === 'flutterwave_pending'
-                        ? 'bg-[#172C35] text-white border-[#172C35]'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    Flutterwave / Card
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBlueTickMethod('bank_transfer')}
-                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                      blueTickMethod === 'bank_transfer'
-                        ? 'bg-[#172C35] text-white border-[#172C35]'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    Bank Transfer (Manual)
-                  </button>
-                </div>
-              </div>
-
-              {blueTickMethod === 'bank_transfer' ? (
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 space-y-1">
-                  <p className="font-bold text-[#172C35]">Manual Bank Transfer — {formatNaira(BLUE_TICK_FEE_KOBO)}</p>
-                  <p>
-                    Use <strong>Flutterwave / Card</strong> for instant automated verification. Only use this manual option if YardPlug shared bank details directly with you — enter your transfer session ID and upload your receipt screenshot below.
-                  </p>
-                </div>
-              ) : (
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-600 space-y-3">
-                  <div className="flex items-start justify-between gap-2 flex-wrap">
-                    <div className="space-y-0.5">
-                      <p className="font-bold text-[#172C35]">Pay {formatNaira(BLUE_TICK_FEE_KOBO)} securely via Flutterwave</p>
-                      <p className="text-slate-600">
-                        Supports Nigerian debit cards, bank transfer, USSD, and OPay via Flutterwave Standard checkout.
-                      </p>
-                    </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-600 space-y-3">
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  <div className="space-y-0.5">
+                    <p className="font-bold text-[#172C35]">Pay {formatNaira(BLUE_TICK_FEE_KOBO)} securely via Flutterwave</p>
+                    <p className="text-slate-600">
+                      Supports Nigerian debit cards, USSD, and OPay via Flutterwave Standard checkout.
+                    </p>
+                  </div>
                     {flwConfigured === true && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
                         <CheckCircle2 className="w-3 h-3" />
@@ -4076,7 +5335,6 @@ export const SellPage: React.FC = () => {
                     </>
                   )}
                 </div>
-              )}
 
               <div className="rounded-xl bg-blue-50/70 border border-blue-200/80 p-3 text-xs text-blue-950 space-y-1">
                 <p className="font-bold">Important Review Policy</p>
@@ -4214,7 +5472,7 @@ export const SellPage: React.FC = () => {
                 </div>
                 <div>
                   <label htmlFor="bt-ref" className="block text-xs font-medium text-slate-600 mb-1">
-                    Payment / transfer reference
+                    Flutterwave payment reference
                   </label>
                   <input
                     id="bt-ref"
@@ -4223,56 +5481,14 @@ export const SellPage: React.FC = () => {
                     maxLength={120}
                     value={blueTickRef}
                     onChange={(e) => setBlueTickRef(e.target.value)}
-                    placeholder={
-                      blueTickMethod === 'flutterwave_pending'
-                        ? 'Auto-filled after starting Flutterwave (YP-BT-...)'
-                        : 'e.g., 0000142501... or TRF-9048271'
-                    }
+                    placeholder="Auto-filled after starting Flutterwave (YP-BT-...)"
                     className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm font-mono"
                   />
                   <p className="mt-1 text-[11px] text-slate-500 leading-relaxed">
-                    {blueTickMethod === 'flutterwave_pending'
-                      ? 'Your unique Flutterwave tracking code (tx_ref), filled automatically when you start checkout.'
-                      : 'The unique receipt / session ID on your bank transfer alert so our team can confirm your payment.'}
+                    Your unique Flutterwave tracking code (tx_ref), filled automatically when you start checkout.
                   </p>
                 </div>
               </div>
-
-              {blueTickMethod === 'bank_transfer' && (
-                <div className="space-y-2">
-                  <label className="block text-xs font-medium text-slate-600">
-                    Payment receipt screenshot (optional)
-                  </label>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5 cursor-pointer">
-                      <ImageIcon className="w-3.5 h-3.5 text-[#2457D6]" />
-                      {blueTickProofUrl ? 'Replace receipt' : 'Upload receipt'}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        className="sr-only"
-                        onChange={handleBlueTickProofUpload}
-                      />
-                    </label>
-                    {blueTickProofUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setBlueTickProofUrl('')}
-                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                      >
-                        Remove receipt
-                      </button>
-                    )}
-                  </div>
-                  {blueTickProofUrl && (
-                    <img
-                      src={blueTickProofUrl}
-                      alt="Receipt preview"
-                      className="h-28 w-auto rounded-xl border border-slate-200 object-cover"
-                    />
-                  )}
-                </div>
-              )}
 
               <button
                 type="submit"

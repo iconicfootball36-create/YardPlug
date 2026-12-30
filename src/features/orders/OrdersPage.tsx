@@ -25,7 +25,9 @@ export const OrdersPage: React.FC = () => {
   const [disputeReason, setDisputeReason] = useState('Item not received');
   const [disputeDesc, setDisputeDesc] = useState('');
 
-  const buyerOrders = profile ? orders.filter((o) => o.buyerUid === profile.uid) : orders;
+  const buyerOrders = (profile ? orders.filter((o) => o.buyerUid === profile.uid) : orders).filter(
+    (o) => o.source !== 'direct_sale'
+  );
   const filtered = buyerOrders.filter((o) => {
     const terminal = ['completed', 'cancelled', 'rejected'].includes(o.status);
     return filter === 'active' ? !terminal : terminal;
@@ -182,13 +184,13 @@ export const OrdersPage: React.FC = () => {
                   </div>
                 )}
 
-                {/* Hybrid Marketplace Notice (No fake product payment modal) */}
+                {/* Direct Buyer–Seller Handover Notice */}
                 {isOnlinePending && (
                   <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-amber-950">
                     <div>
-                      <p className="font-bold">Integrated online checkout is coming soon</p>
+                      <p className="font-bold">Coordinate handover directly with the seller</p>
                       <p className="text-amber-800">
-                        Do not make unverified online payments here. Message the seller directly to coordinate handover and payment safely.
+                        Message the seller on YardPlug to confirm item availability, inspection, and payment on handover.
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2 shrink-0">
@@ -198,12 +200,6 @@ export const OrdersPage: React.FC = () => {
                       >
                         <MessageSquare className="w-3.5 h-3.5" />
                         Messages
-                      </Link>
-                      <Link
-                        to="/checkout"
-                        className="min-h-[38px] px-3.5 rounded-xl bg-white border border-amber-300 text-amber-950 text-xs font-semibold inline-flex items-center"
-                      >
-                        Join waitlist
                       </Link>
                     </div>
                   </div>

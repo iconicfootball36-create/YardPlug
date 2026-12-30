@@ -6,7 +6,11 @@ import { EmptyState } from '../../components/EmptyState';
 import { ListingVisual } from '../../components/ListingVisual';
 import { FulfillmentType } from '../../types/marketplace';
 import { DELIVERY_FEE_KOBO, formatNaira } from '../../utils/format';
-import { buildWhatsAppUrl, getCartInquiryMessage } from '../../utils/whatsapp';
+import {
+  buildCanonicalListingUrl,
+  buildWhatsAppUrl,
+  getCartInquiryMessage,
+} from '../../utils/whatsapp';
 
 export const CartPage: React.FC = () => {
   const {
@@ -45,9 +49,14 @@ export const CartPage: React.FC = () => {
           cartStore.whatsappPhone,
           getCartInquiryMessage(
             cartStoreName || cart[0].storeName,
-            cart.map((item) => ({ title: item.title, quantity: item.quantity })),
+            cart.map((item) => ({
+              title: item.title,
+              quantity: item.quantity,
+              url: buildCanonicalListingUrl(`/products/${item.productId}`),
+            })),
             formatNaira(total),
-            fulfillment
+            fulfillment,
+            cart[0] ? buildCanonicalListingUrl(`/stores/${cart[0].storeId}`) : undefined
           )
         )
       : '';
@@ -204,10 +213,10 @@ export const CartPage: React.FC = () => {
               onClick={() => navigate(`/checkout?fulfillment=${fulfillment}`)}
               className="w-full min-h-[48px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3] transition-colors"
             >
-              Checkout Coming Soon · Contact Seller
+              Contact Seller to Order
             </button>
             <p className="text-[11px] text-slate-500 leading-relaxed text-center">
-              Online checkout is coming soon. YardPlug does not currently process or guarantee direct buyer–seller payments.
+              Coordinate pickup, delivery, and payment directly with the seller.
             </p>
           </div>
         </aside>

@@ -1,15 +1,11 @@
 import React, { useState } from 'react';
 import {
   CreditCard,
-  Building2,
   PhoneCall,
   ShieldCheck,
   CheckCircle2,
-  AlertTriangle,
   RefreshCw,
   Lock,
-  Copy,
-  ExternalLink,
 } from 'lucide-react';
 import { useMarketplace } from '../app/MarketplaceContext';
 import { formatNaira } from '../utils/format';
@@ -25,14 +21,11 @@ interface FlutterwaveCheckoutModalProps {
   onClose: () => void;
 }
 
-type PayChannel = 'card' | 'transfer' | 'ussd';
+type PayChannel = 'card' | 'ussd';
 
 export const FlutterwaveCheckoutModal: React.FC<FlutterwaveCheckoutModalProps> = ({
   orderId,
   amountKobo,
-  customerEmail,
-  customerName,
-  customerPhone,
   storeName,
   onSuccess,
   onClose,
@@ -40,16 +33,8 @@ export const FlutterwaveCheckoutModal: React.FC<FlutterwaveCheckoutModalProps> =
   const { verifyPaymentSimulation, pushToast } = useMarketplace();
   const [channel, setChannel] = useState<PayChannel>('card');
   const [verifying, setVerifying] = useState(false);
-  const [copiedAccount, setCopiedAccount] = useState(false);
   const [successPaid, setSuccessPaid] = useState(false);
   const [simulatedRef] = useState(`YP-FLW-${orderId.slice(-6).toUpperCase()}-${Date.now().toString().slice(-6)}`);
-
-  // Simulated virtual account for transfer
-  const virtualAccount = {
-    bank: 'Wema Bank / Flutterwave',
-    accountNumber: `029${orderId.replace(/\D/g, '').slice(-7).padStart(7, '489201')}`,
-    accountName: `YardPlug / ${customerName.slice(0, 15)}`,
-  };
 
   const handleCompletePayment = async () => {
     setVerifying(true);
@@ -69,13 +54,6 @@ export const FlutterwaveCheckoutModal: React.FC<FlutterwaveCheckoutModalProps> =
     } finally {
       setVerifying(false);
     }
-  };
-
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard?.writeText(text);
-    setCopiedAccount(true);
-    pushToast('Copied', 'Account number copied to clipboard.', 'info');
-    setTimeout(() => setCopiedAccount(false), 2000);
   };
 
   return (
@@ -132,7 +110,7 @@ export const FlutterwaveCheckoutModal: React.FC<FlutterwaveCheckoutModalProps> =
         ) : (
           <>
             {/* Payment Channel Tabs */}
-            <div className="grid grid-cols-3 gap-2 p-1 rounded-xl bg-slate-100 text-xs font-semibold text-slate-600">
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 text-xs font-semibold text-slate-600">
               <button
                 type="button"
                 onClick={() => setChannel('card')}
@@ -142,16 +120,6 @@ export const FlutterwaveCheckoutModal: React.FC<FlutterwaveCheckoutModalProps> =
               >
                 <CreditCard className="w-3.5 h-3.5" />
                 Card
-              </button>
-              <button
-                type="button"
-                onClick={() => setChannel('transfer')}
-                className={`py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all ${
-                  channel === 'transfer' ? 'bg-white text-[#2457D6] shadow-xs font-bold' : 'hover:text-[#172C35]'
-                }`}
-              >
-                <Building2 className="w-3.5 h-3.5" />
-                Transfer
               </button>
               <button
                 type="button"
@@ -197,39 +165,6 @@ export const FlutterwaveCheckoutModal: React.FC<FlutterwaveCheckoutModalProps> =
                       value="•••"
                       className="w-full bg-white px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs text-[#172C35]"
                     />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {channel === 'transfer' && (
-              <div className="space-y-3 bg-slate-50 border border-slate-200/80 rounded-2xl p-4 text-xs text-slate-700">
-                <p className="text-[11px] text-slate-500">
-                  Transfer the exact amount to the dedicated Flutterwave checkout account below:
-                </p>
-                <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-1.5">
-                  <div className="flex justify-between items-center">
-                    <span className="text-slate-500">Bank:</span>
-                    <span className="font-bold text-[#172C35]">{virtualAccount.bank}</span>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-slate-500">Account Number:</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono font-black text-sm text-[#2457D6]">
-                        {virtualAccount.accountNumber}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyToClipboard(virtualAccount.accountNumber)}
-                        className="p-1 rounded hover:bg-slate-100 text-slate-600"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-slate-500">Beneficiary:</span>
-                    <span className="font-semibold text-[#172C35]">{virtualAccount.accountName}</span>
                   </div>
                 </div>
               </div>

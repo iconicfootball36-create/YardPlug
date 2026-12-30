@@ -30,6 +30,11 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  FREE_LISTING_ALLOWANCE,
+  getEffectiveListingAllowance,
+  resolveAvailableListingPackages,
+} from '../constants/listingPackages';
+import {
   MIN_PROMOTION_BUDGET_KOBO,
   MIN_PROMOTION_DAYS,
   getPromotionPlanById,
@@ -71,6 +76,7 @@ import {
   DeviceToken,
   FulfillmentType,
   ListingPackage,
+  ListingPackagePurchase,
   NotificationCampaign,
   NotificationCategory,
   NotificationDeliveryLog,
@@ -90,6 +96,9 @@ import {
   Review,
   Service,
   Store,
+  SupportSenderRole,
+  SupportThread,
+  SupportThreadStatus,
   ToastMessage,
   UserInterests,
   UserPresence,
@@ -312,6 +321,40 @@ interface MarketplaceContextValue {
   ) => Promise<boolean>;
   markConversationRead: (conversationId: string) => Promise<void>;
 
+  // Support Chat (User <-> Admin)
+  mySupportThread: SupportThread | null;
+  supportThreads: SupportThread[];
+  supportThreadsLoading: boolean;
+  adminSupportUnreadCount: number;
+  userSupportUnreadCount: number;
+  sendSupportMessage: (
+    text: string,
+    options?: {
+      threadId?: string;
+      messageId?: string;
+      subject?: string;
+      replyTo?: {
+        id: string;
+        senderName: string;
+        text: string;
+      };
+    }
+  ) => Promise<boolean>;
+  editSupportMessage: (
+    threadId: string,
+    messageId: string,
+    newText: string,
+    isLatestMessage?: boolean
+  ) => Promise<boolean>;
+  deleteSupportMessage: (
+    threadId: string,
+    messageId: string,
+    fallbackLatest?: { text: string; senderUid: string; senderRole: SupportSenderRole } | null,
+    wasLatestMessage?: boolean
+  ) => Promise<boolean>;
+  markSupportThreadRead: (threadId: string, readerRole: SupportSenderRole) => Promise<void>;
+  updateSupportThreadStatus: (threadId: string, status: SupportThreadStatus) => Promise<void>;
+
   // YardPlug Promote
   promotions: Promotion[];
   submitPromotion: (input: {
@@ -347,8 +390,15 @@ interface MarketplaceContextValue {
 
   // Hybrid Marketplace: Listing Packages & Checkout Waitlist
   listingPackages: ListingPackage[];
+  listingPackagePurchases: ListingPackagePurchase[];
   saveListingPackage: (pkg: ListingPackage) => Promise<boolean>;
   deleteListingPackage: (pkgId: string) => Promise<boolean>;
+  activateListingPackagePurchase: (input: {
+    packageId: string;
+    paymentReference: string;
+    flwTransactionId?: string;
+    payerName?: string;
+  }) => Promise<boolean>;
   checkoutWaitlist: CheckoutWaitlistEntry[];
   subscribeToCheckoutWaitlist: (
     email: string,
@@ -379,6 +429,10 @@ interface MarketplaceContextValue {
   products: Product[];
   services: Service[];
   reviews: Review[];
+  storesLoaded: boolean;
+  productsLoaded: boolean;
+  servicesLoaded: boolean;
+  catalogLoaded: boolean;
   favorites: string[];
   toggleFavorite: (id: string) => void;
   addReview: (targetId: string, targetType: 'product' | 'service' | 'store', rating: number, comment: string) => Promise<void>;
@@ -401,6 +455,14 @@ interface MarketplaceContextValue {
   orders: Order[];
   bookings: Booking[];
   placeOrder: (payload: Omit<Order, 'id' | 'buyerUid' | 'createdAt' | 'updatedAt' | 'status' | 'paymentStatus'>) => Promise<Order>;
+  recordDirectSale: (input: {
+    productId: string;
+    quantity: number;
+    amountNaira: number;
+    buyerName?: string;
+    buyerPhone?: string;
+    markSoldOut?: boolean;
+  }) => Promise<boolean>;
   verifyPaymentSimulation: (orderId: string, reference: string, expectedAmountKobo: number) => Promise<boolean>;
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
   deleteOrder: (orderId: string) => Promise<boolean>;
@@ -498,6 +560,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [products, setProducts] = useState<Product[]>([]);
   const [services, setServices] = useState<Service[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [storesLoaded, setStoresLoaded] = useState(!firebaseConfigured);
+  const [productsLoaded, setProductsLoaded] = useState(!firebaseConfigured);
+  const [servicesLoaded, setServicesLoaded] = useState(!firebaseConfigured);
 
   const publicStoresRef = useRef<Store[]>([]);
   const ownedStoresRef = useRef<Store[]>([]);
@@ -610,9 +675,21 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
+  const [supportThreads, setSupportThreads] = useState<SupportThread[]>([]);
+  const [mySupportThread, setMySupportThread] = useState<SupportThread | null>(null);
+  const [supportThreadsLoading, setSupportThreadsLoading] = useState(false);
+  const supportThreadsRef = useRef<SupportThread[]>([]);
+  useEffect(() => {
+    supportThreadsRef.current = supportThreads;
+  }, [supportThreads]);
+  const mySupportThreadRef = useRef<SupportThread | null>(null);
+  useEffect(() => {
+    mySupportThreadRef.current = mySupportThread;
+  }, [mySupportThread]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [verificationRequests, setVerificationRequests] = useState<VerificationRequest[]>([]);
   const [listingPackages, setListingPackages] = useState<ListingPackage[]>([]);
+  const [listingPackagePurchases, setListingPackagePurchases] = useState<ListingPackagePurchase[]>([]);
   const [checkoutWaitlist, setCheckoutWaitlist] = useState<CheckoutWaitlistEntry[]>([]);
   const [campaigns, setCampaigns] = useState<NotificationCampaign[]>([]);
   const [deliveryLogs, setDeliveryLogs] = useState<NotificationDeliveryLog[]>([]);
@@ -769,6 +846,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           conversationsRef.current = [];
           setConversations([]);
           setConversationsLoading(false);
+          supportThreadsRef.current = [];
+          setSupportThreads([]);
+          mySupportThreadRef.current = null;
+          setMySupportThread(null);
+          setSupportThreadsLoading(false);
           setOrders([]);
           setBookings([]);
           setPromotions([]);
@@ -946,6 +1028,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         status: (data.status as OrderStatus) || 'pending',
         itemsCount: Number(data.itemsCount || 1),
         itemsSummary: String(data.itemsSummary || ''),
+        pickupCode: data.pickupCode ? String(data.pickupCode) : undefined,
+        deliveryInformation: data.deliveryInformation ? String(data.deliveryInformation) : undefined,
+        source: data.source === 'direct_sale' ? 'direct_sale' : 'online_checkout',
+        buyerNote: data.buyerNote ? String(data.buyerNote) : undefined,
         createdAt: toIsoString(data.createdAt),
         updatedAt: toIsoString(data.updatedAt),
       };
@@ -1059,10 +1145,17 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       (snap) => {
         ownedStoresRef.current = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
+          const safeReviewCount = Math.max(0, Math.trunc(Number(data.reviewCount || 0)));
           return {
             ...(data as unknown as Store),
             id: d.id,
+            rating: safeReviewCount > 0 ? Number(data.rating || 0) : 0,
+            reviewCount: safeReviewCount,
+            followersCount: Math.max(0, Math.trunc(Number(data.followersCount || 0))),
             verifiedPaidAt: data.verifiedPaidAt ? toIsoString(data.verifiedPaidAt) : undefined,
+            activePackageName: data.activePackageName ? String(data.activePackageName) : undefined,
+            activePackagePurchaseId: data.activePackagePurchaseId ? String(data.activePackagePurchaseId) : undefined,
+            packageExpiresAt: data.packageExpiresAt ? toIsoString(data.packageExpiresAt) : undefined,
             createdAt: toIsoString(data.createdAt),
             updatedAt: toIsoString(data.updatedAt),
           };
@@ -1078,9 +1171,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       (snap) => {
         ownedProductsRef.current = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
+          const safeReviewCount = Math.max(0, Math.trunc(Number(data.reviewCount || 0)));
           return {
             ...(data as unknown as Product),
             id: d.id,
+            rating: safeReviewCount > 0 ? Number(data.rating || 0) : 0,
+            reviewCount: safeReviewCount,
             promotedUntil: data.promotedUntil ? toIsoString(data.promotedUntil) : undefined,
             activePromotionId: data.activePromotionId ? String(data.activePromotionId) : undefined,
             createdAt: toIsoString(data.createdAt),
@@ -1097,9 +1193,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       (snap) => {
         ownedServicesRef.current = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
+          const safeReviewCount = Math.max(0, Math.trunc(Number(data.reviewCount || 0)));
           return {
             ...(data as unknown as Service),
             id: d.id,
+            rating: safeReviewCount > 0 ? Number(data.rating || 0) : 0,
+            reviewCount: safeReviewCount,
             createdAt: toIsoString(data.createdAt),
             updatedAt: toIsoString(data.updatedAt),
           };
@@ -1217,9 +1316,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               planId: data.planId ? (String(data.planId) as PromotionPlanId) : undefined,
               budgetKobo: Number(data.budgetKobo || 0),
               durationDays: Number(data.durationDays || MIN_PROMOTION_DAYS),
-              paymentMethod: data.paymentMethod
-                ? (String(data.paymentMethod) as PromotionPaymentMethod)
-                : undefined,
+              paymentMethod: data.paymentMethod ? ('flutterwave' as PromotionPaymentMethod) : undefined,
               paymentStatus: data.paymentStatus
                 ? (String(data.paymentStatus) as PromotionPaymentStatus)
                 : undefined,
@@ -1263,7 +1360,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             vendorUid: String(data.vendorUid || ''),
             storeName: String(data.storeName || ''),
             amountKobo: Number(data.amountKobo || BLUE_TICK_FEE_KOBO),
-            paymentMethod: (data.paymentMethod as VerificationPaymentMethod) || 'bank_transfer',
+            paymentMethod:
+              data.paymentMethod === 'flutterwave' ? 'flutterwave' : 'flutterwave_pending',
             paymentReference: String(data.paymentReference || ''),
             payerName: data.payerName ? String(data.payerName) : undefined,
             fullName: data.fullName ? String(data.fullName) : undefined,
@@ -1288,6 +1386,43 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       },
       (err) => {
         console.warn('Verification requests listener error:', err);
+      }
+    );
+
+    const pkgPurchaseQuery = isAdminFlag
+      ? query(collection(db, 'listingPackagePurchases'), limit(80))
+      : query(collection(db, 'listingPackagePurchases'), where('vendorUid', '==', uid), limit(25));
+    const unsubPkgPurchases = onSnapshot(
+      pkgPurchaseQuery,
+      (snap) => {
+        const list: ListingPackagePurchase[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            storeId: String(data.storeId || ''),
+            vendorUid: String(data.vendorUid || ''),
+            storeName: String(data.storeName || ''),
+            packageId: String(data.packageId || ''),
+            packageName: String(data.packageName || ''),
+            amountKobo: Number(data.amountKobo || 0),
+            listingLimit: Number(data.listingLimit || 0),
+            durationDays: Number(data.durationDays || 30),
+            paymentMethod: 'flutterwave',
+            paymentStatus: (data.paymentStatus as 'verified') || 'verified',
+            paymentReference: String(data.paymentReference || ''),
+            flwTransactionId: data.flwTransactionId ? String(data.flwTransactionId) : undefined,
+            payerName: data.payerName ? String(data.payerName) : undefined,
+            activatedAt: data.activatedAt ? toIsoString(data.activatedAt) : toIsoString(data.createdAt),
+            expiresAt: toIsoString(data.expiresAt),
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setListingPackagePurchases(list);
+      },
+      (err) => {
+        console.warn('Listing package purchases listener error:', err);
       }
     );
 
@@ -1341,13 +1476,69 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     );
 
-    // Admin-only listeners for Campaigns, Delivery Logs, Failed Jobs & Audit Logs
+    const mapSupportThread = (d: { id: string; data: () => Record<string, unknown> }): SupportThread => {
+      const data = d.data();
+      return {
+        id: d.id,
+        userUid: String(data.userUid || ''),
+        userName: String(data.userName || 'YardPlug User'),
+        userEmail: data.userEmail ? String(data.userEmail) : undefined,
+        vendorStatus: data.vendorStatus ? (String(data.vendorStatus) as VendorApplicationStatus | 'none') : undefined,
+        storeName: data.storeName ? String(data.storeName) : undefined,
+        subject: data.subject ? String(data.subject) : undefined,
+        status: data.status === 'resolved' ? 'resolved' : 'open',
+        lastMessageText: data.lastMessageText ? String(data.lastMessageText) : undefined,
+        lastSenderUid: data.lastSenderUid ? String(data.lastSenderUid) : undefined,
+        lastSenderRole: data.lastSenderRole === 'admin' ? 'admin' : data.lastSenderRole === 'user' ? 'user' : undefined,
+        userUnreadCount: Math.max(0, Math.trunc(Number(data.userUnreadCount || 0))),
+        adminUnreadCount: Math.max(0, Math.trunc(Number(data.adminUnreadCount || 0))),
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    };
+
+    const mySupportThreadId = `sup_${uid}`;
+    const unsubMySupportThread = onSnapshot(
+      doc(db, 'supportThreads', mySupportThreadId),
+      (snap) => {
+        if (!snap.exists()) {
+          mySupportThreadRef.current = null;
+          setMySupportThread(null);
+          return;
+        }
+        const mapped = mapSupportThread({ id: snap.id, data: () => snap.data() as Record<string, unknown> });
+        mySupportThreadRef.current = mapped;
+        setMySupportThread(mapped);
+      },
+      (err) => {
+        console.warn('My support thread listener error:', err);
+      }
+    );
+
+    // Admin-only listeners for Campaigns, Delivery Logs, Failed Jobs, Waitlist & Support Inbox
     let unsubCampaigns: (() => void) | undefined;
     let unsubLogs: (() => void) | undefined;
     let unsubJobs: (() => void) | undefined;
     let unsubAuditLogs: (() => void) | undefined;
     let unsubWaitlist: (() => void) | undefined;
+    let unsubSupportThreads: (() => void) | undefined;
     if (isAdminFlag) {
+      setSupportThreadsLoading(true);
+      unsubSupportThreads = onSnapshot(
+        query(collection(db, 'supportThreads'), orderBy('updatedAt', 'desc'), limit(60)),
+        (snap) => {
+          const list = snap.docs.map((d) =>
+            mapSupportThread({ id: d.id, data: () => d.data() as Record<string, unknown> })
+          );
+          supportThreadsRef.current = list;
+          setSupportThreads(list);
+          setSupportThreadsLoading(false);
+        },
+        (err) => {
+          console.warn('Admin support threads listener error:', err);
+          setSupportThreadsLoading(false);
+        }
+      );
       unsubAuditLogs = onSnapshot(
         query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(100)),
         (snap) => {
@@ -1464,18 +1655,22 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       unsubTokens();
       unsubBuyerConvs();
       unsubVendorConvs();
+      unsubMySupportThread();
       unsubBuyerOrders();
       unsubVendorOrders();
       unsubBuyerBookings();
       unsubVendorBookings();
       unsubPromos();
       unsubVerificationReqs();
+      unsubPkgPurchases();
       unsubVendorApps();
+      if (unsubSupportThreads) unsubSupportThreads();
       if (unsubCampaigns) unsubCampaigns();
       if (unsubLogs) unsubLogs();
       if (unsubJobs) unsubJobs();
       if (unsubAuditLogs) unsubAuditLogs();
       if (unsubWaitlist) unsubWaitlist();
+      setListingPackagePurchases([]);
       setCheckoutWaitlist([]);
       ownedStoresRef.current = [];
       ownedProductsRef.current = [];
@@ -1483,6 +1678,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       conversationsRef.current = [];
       setConversations([]);
       setConversationsLoading(false);
+      supportThreadsRef.current = [];
+      setSupportThreads([]);
+      mySupportThreadRef.current = null;
+      setMySupportThread(null);
+      setSupportThreadsLoading(false);
       syncStoresFromRefs();
       syncProductsFromRefs();
       syncServicesFromRefs();
@@ -1644,17 +1844,27 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       (snap) => {
         publicStoresRef.current = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
+          const safeReviewCount = Math.max(0, Math.trunc(Number(data.reviewCount || 0)));
           return {
             ...(data as unknown as Store),
             id: d.id,
+            rating: safeReviewCount > 0 ? Number(data.rating || 0) : 0,
+            reviewCount: safeReviewCount,
+            followersCount: Math.max(0, Math.trunc(Number(data.followersCount || 0))),
             verifiedPaidAt: data.verifiedPaidAt ? toIsoString(data.verifiedPaidAt) : undefined,
+            activePackageName: data.activePackageName ? String(data.activePackageName) : undefined,
+            activePackagePurchaseId: data.activePackagePurchaseId ? String(data.activePackagePurchaseId) : undefined,
+            packageExpiresAt: data.packageExpiresAt ? toIsoString(data.packageExpiresAt) : undefined,
             createdAt: toIsoString(data.createdAt),
             updatedAt: toIsoString(data.updatedAt),
           };
         });
         syncStoresFromRefs();
+        setStoresLoaded(true);
       },
-      () => {}
+      () => {
+        setStoresLoaded(true);
+      }
     );
 
     const unsubProducts = onSnapshot(
@@ -1662,9 +1872,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       (snap) => {
         publicProductsRef.current = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
+          const safeReviewCount = Math.max(0, Math.trunc(Number(data.reviewCount || 0)));
           return {
             ...(data as unknown as Product),
             id: d.id,
+            rating: safeReviewCount > 0 ? Number(data.rating || 0) : 0,
+            reviewCount: safeReviewCount,
             promotedUntil: data.promotedUntil ? toIsoString(data.promotedUntil) : undefined,
             activePromotionId: data.activePromotionId ? String(data.activePromotionId) : undefined,
             createdAt: toIsoString(data.createdAt),
@@ -1672,8 +1885,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           };
         });
         syncProductsFromRefs();
+        setProductsLoaded(true);
       },
-      () => {}
+      () => {
+        setProductsLoaded(true);
+      }
     );
 
     const unsubServices = onSnapshot(
@@ -1681,20 +1897,26 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       (snap) => {
         publicServicesRef.current = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
+          const safeReviewCount = Math.max(0, Math.trunc(Number(data.reviewCount || 0)));
           return {
             ...(data as unknown as Service),
             id: d.id,
+            rating: safeReviewCount > 0 ? Number(data.rating || 0) : 0,
+            reviewCount: safeReviewCount,
             createdAt: toIsoString(data.createdAt),
             updatedAt: toIsoString(data.updatedAt),
           };
         });
         syncServicesFromRefs();
+        setServicesLoaded(true);
       },
-      () => {}
+      () => {
+        setServicesLoaded(true);
+      }
     );
 
     const unsubReviews = onSnapshot(
-      query(collection(db, 'reviews'), limit(60)),
+      query(collection(db, 'reviews'), limit(200)),
       (snap) => {
         setReviews(
           snap.docs.map((d) => {
@@ -2087,32 +2309,133 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         pushToast('Sign in required', 'Sign in to leave a review.', 'warning');
         return;
       }
+      const activeUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile.uid;
+      const targetOwnerUid =
+        targetType === 'product'
+          ? products.find((p) => p.id === targetId)?.ownerUid
+          : targetType === 'service'
+            ? services.find((s) => s.id === targetId)?.ownerUid
+            : stores.find((s) => s.id === targetId)?.ownerUid;
+      if (targetOwnerUid && targetOwnerUid === activeUid) {
+        pushToast('Own listing', 'Sellers cannot review their own store or listings.', 'warning');
+        return;
+      }
+
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {
+          // ignore
+        }
+      }
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast('Email verification required', 'Verify your email address before posting a review.', 'warning');
+        return;
+      }
+
       const id = createSafeId('rev');
       const now = new Date().toISOString();
+      const safeRating = Math.min(5, Math.max(1, Math.round(rating)));
       const review: Review = {
         id,
         targetId,
         targetType,
-        authorUid: profile.uid,
+        authorUid: activeUid,
         authorName: profile.displayName.slice(0, 80),
-        rating: Math.min(5, Math.max(1, Math.round(rating))),
+        rating: safeRating,
         comment: comment.trim().slice(0, 600),
         createdAt: now,
       };
+
+      const targetCollection =
+        targetType === 'product' ? 'products' : targetType === 'service' ? 'services' : 'stores';
+      const existingRatings = reviews
+        .filter((r) => r.targetId === targetId)
+        .map((r) => Number(r.rating || 0))
+        .filter((n) => n >= 1 && n <= 5);
+      let nextCount = existingRatings.length + 1;
+      let nextAvg = Number(
+        (([...existingRatings, safeRating].reduce((a, b) => a + b, 0)) / nextCount).toFixed(2)
+      );
+
       if (firebaseUser && firebaseUser.emailVerified && !isDemoMode) {
         try {
-          await setDoc(doc(db, 'reviews', id), {
+          const [existingRevSnap, targetSnap] = await Promise.all([
+            getDocs(query(collection(db, 'reviews'), where('targetId', '==', targetId), limit(100))),
+            getDoc(doc(db, targetCollection, targetId)),
+          ]);
+          const fetchedRatings = existingRevSnap.docs
+            .map((d) => Number(d.data()?.rating || 0))
+            .filter((n) => n >= 1 && n <= 5);
+          const allRatings = [...fetchedRatings, safeRating];
+          const prevTargetCount =
+            targetSnap.exists() && typeof targetSnap.data()?.reviewCount === 'number'
+              ? Math.max(0, Math.trunc(Number(targetSnap.data()?.reviewCount || 0)))
+              : fetchedRatings.length;
+          nextCount = prevTargetCount + 1;
+          nextAvg = Number((allRatings.reduce((a, b) => a + b, 0) / Math.max(1, allRatings.length)).toFixed(2));
+
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'reviews', id), {
             ...review,
             createdAt: serverTimestamp(),
           });
+          if (targetSnap.exists() && targetSnap.data()?.ownerUid !== firebaseUser.uid) {
+            batch.update(doc(db, targetCollection, targetId), {
+              rating: nextAvg,
+              reviewCount: nextCount,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
         } catch (err) {
           handleFirestoreError(err, OperationType.CREATE, `reviews/${id}`);
+          return;
         }
       }
+
+      if (targetType === 'product') {
+        publicProductsRef.current = publicProductsRef.current.map((p) =>
+          p.id === targetId ? { ...p, rating: nextAvg, reviewCount: nextCount, updatedAt: now } : p
+        );
+        ownedProductsRef.current = ownedProductsRef.current.map((p) =>
+          p.id === targetId ? { ...p, rating: nextAvg, reviewCount: nextCount, updatedAt: now } : p
+        );
+        syncProductsFromRefs();
+      } else if (targetType === 'service') {
+        publicServicesRef.current = publicServicesRef.current.map((s) =>
+          s.id === targetId ? { ...s, rating: nextAvg, reviewCount: nextCount, updatedAt: now } : s
+        );
+        ownedServicesRef.current = ownedServicesRef.current.map((s) =>
+          s.id === targetId ? { ...s, rating: nextAvg, reviewCount: nextCount, updatedAt: now } : s
+        );
+        syncServicesFromRefs();
+      } else {
+        publicStoresRef.current = publicStoresRef.current.map((s) =>
+          s.id === targetId ? { ...s, rating: nextAvg, reviewCount: nextCount, updatedAt: now } : s
+        );
+        ownedStoresRef.current = ownedStoresRef.current.map((s) =>
+          s.id === targetId ? { ...s, rating: nextAvg, reviewCount: nextCount, updatedAt: now } : s
+        );
+        syncStoresFromRefs();
+      }
+
       setReviews((prev) => [review, ...prev]);
       pushToast('Review posted', 'Thank you for sharing feedback.', 'success');
     },
-    [firebaseUser, isDemoMode, profile, pushToast]
+    [
+      firebaseUser,
+      isDemoMode,
+      products,
+      profile,
+      pushToast,
+      reviews,
+      services,
+      stores,
+      syncProductsFromRefs,
+      syncServicesFromRefs,
+      syncStoresFromRefs,
+    ]
   );
 
   // Cart (Single vendor MVP)
@@ -2918,6 +3241,163 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [firebaseUser, isDemoMode, profile, pushToast, vendorApplications]
   );
 
+  const recordDirectSale = useCallback(
+    async (input: {
+      productId: string;
+      quantity: number;
+      amountNaira: number;
+      buyerName?: string;
+      buyerPhone?: string;
+      markSoldOut?: boolean;
+    }): Promise<boolean> => {
+      if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
+        pushToast('Active store required', 'Only approved, active stores can record sales.', 'error');
+        return false;
+      }
+      const product = products.find((p) => p.id === input.productId && p.storeId === myStore.id);
+      if (!product) {
+        pushToast('Product not found', 'Select one of your active store products.', 'error');
+        return false;
+      }
+      if (!isDemoMode && firebaseUser && !firebaseUser.emailVerified) {
+        try {
+          await firebaseUser.reload();
+        } catch {
+          // ignore
+        }
+      }
+      if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
+        pushToast('Email verification required', 'Verify your email address before recording sales.', 'error');
+        return false;
+      }
+
+      const qty = Math.max(1, Math.min(500, Math.round(Number(input.quantity) || 1)));
+      const amountKobo = Math.max(0, Math.round(Number(input.amountNaira || 0) * 100));
+      if (!Number.isFinite(amountKobo) || amountKobo <= 0) {
+        pushToast('Invalid sale amount', 'Enter the amount sold in Naira (greater than ₦0).', 'warning');
+        return false;
+      }
+
+      const now = new Date().toISOString();
+      const orderId = createSafeId('ord');
+      const activeUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile.uid;
+      const cleanBuyerName = (input.buyerName || '').trim().slice(0, 100) || 'Direct Buyer';
+      const rawPhone = (input.buyerPhone || myStore.whatsappPhone || myStore.contactPhone || '0000000000').trim();
+      const cleanPhone = (rawPhone.length >= 7 ? rawPhone : '0000000000').slice(0, 32);
+      const summary = `${qty}× ${product.title}${cleanBuyerName !== 'Direct Buyer' ? ` (${cleanBuyerName})` : ''}`.slice(0, 390);
+      const nextStock = input.markSoldOut ? 0 : Math.max(0, product.stock - qty);
+
+      const newOrder: Order = {
+        id: orderId,
+        buyerUid: 'direct_buyer',
+        vendorUid: activeUid,
+        storeId: myStore.id,
+        storeName: myStore.name,
+        fulfillment: 'pickup',
+        customerName: cleanBuyerName,
+        customerPhone: cleanPhone,
+        subtotalKobo: amountKobo,
+        deliveryFeeKobo: 0,
+        totalKobo: amountKobo,
+        paymentMethod: 'pay_on_pickup',
+        paymentStatus: 'verified',
+        status: 'completed',
+        itemsCount: qty,
+        itemsSummary: summary,
+        source: 'direct_sale',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const matchingPromo = promotions.find(
+        (p) =>
+          p.vendorUid === activeUid &&
+          (p.id === product.activePromotionId || p.productId === product.id) &&
+          p.status === 'active'
+      );
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'orders', orderId), {
+            id: orderId,
+            buyerUid: 'direct_buyer',
+            vendorUid: firebaseUser.uid,
+            storeId: myStore.id,
+            storeName: myStore.name.slice(0, 100),
+            fulfillment: 'pickup',
+            customerName: cleanBuyerName,
+            customerPhone: cleanPhone,
+            subtotalKobo: amountKobo,
+            deliveryFeeKobo: 0,
+            totalKobo: amountKobo,
+            paymentMethod: 'pay_on_pickup',
+            paymentStatus: 'verified',
+            status: 'completed',
+            itemsCount: qty,
+            itemsSummary: summary,
+            source: 'direct_sale',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'products', product.id), {
+            stock: nextStock,
+            updatedAt: serverTimestamp(),
+          });
+          if (matchingPromo) {
+            const safePromoQty = Math.min(50, qty);
+            batch.update(doc(db, 'promotions', matchingPromo.id), {
+              salesCount: increment(safePromoQty),
+              salesRevenueKobo: increment(amountKobo),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        } catch (err) {
+          console.warn('Could not record direct sale:', err);
+          pushToast(
+            'Could not record sale',
+            err instanceof Error ? err.message : 'Please check your details and try again.',
+            'error'
+          );
+          return false;
+        }
+      }
+
+      setOrders((prev) => [newOrder, ...prev]);
+      publicProductsRef.current = publicProductsRef.current.map((p) =>
+        p.id === product.id ? { ...p, stock: nextStock, updatedAt: now } : p
+      );
+      ownedProductsRef.current = ownedProductsRef.current.map((p) =>
+        p.id === product.id ? { ...p, stock: nextStock, updatedAt: now } : p
+      );
+      syncProductsFromRefs();
+      if (matchingPromo) {
+        const safePromoQty = Math.min(50, qty);
+        setPromotions((prev) =>
+          prev.map((p) =>
+            p.id === matchingPromo.id
+              ? {
+                  ...p,
+                  salesCount: (p.salesCount || 0) + safePromoQty,
+                  salesRevenueKobo: (p.salesRevenueKobo || 0) + amountKobo,
+                  updatedAt: now,
+                }
+              : p
+          )
+        );
+      }
+
+      pushToast(
+        'Sale recorded',
+        `${qty}× ${product.title} (${formatNaira(amountKobo)}) added to your order volume.`,
+        'success'
+      );
+      return true;
+    },
+    [firebaseUser, isDemoMode, myStore, products, profile, promotions, pushToast, syncProductsFromRefs]
+  );
+
   const addVendorProduct = useCallback(
     async (
       input: Omit<Product, 'id' | 'storeId' | 'ownerUid' | 'vendorName' | 'rating' | 'reviewCount' | 'createdAt' | 'updatedAt'>
@@ -2959,6 +3439,22 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return false;
       }
 
+      const targetStatus = input.status || 'active';
+      if (targetStatus === 'active') {
+        const activeCount = products.filter(
+          (p) => p.storeId === myStore.id && p.status === 'active'
+        ).length;
+        const effectiveAllowance = getEffectiveListingAllowance(myStore);
+        if (activeCount >= effectiveAllowance) {
+          pushToast(
+            'Listing limit reached',
+            `Your store allows up to ${effectiveAllowance} active products. Upgrade your listing package or pause an existing product.`,
+            'warning'
+          );
+          return false;
+        }
+      }
+
       const id = createSafeId('prod');
       const now = new Date().toISOString();
       const { visualVariant, compareAtPriceKobo, imageUrl, gallery, ...rest } = input;
@@ -2974,7 +3470,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         priceKobo,
         stock,
         location: cleanLocation,
-        rating: 5,
+        rating: 0,
         reviewCount: 0,
         status: input.status || 'active',
         ...(visualVariant ? { visualVariant } : {}),
@@ -2994,7 +3490,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           priceKobo,
           stock,
           location: cleanLocation,
-          rating: 5,
+          rating: 0,
           reviewCount: 0,
           status: input.status || 'active',
           createdAt: serverTimestamp(),
@@ -3027,7 +3523,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       pushToast('Product listed', product.title, 'success');
       return true;
     },
-    [firebaseUser, isDemoMode, myStore, profile, pushToast]
+    [firebaseUser, isDemoMode, myStore, products, profile, pushToast]
   );
 
   const updateVendorProduct = useCallback(
@@ -3042,6 +3538,24 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (!isDemoMode && (!firebaseUser || !firebaseUser.emailVerified)) {
         pushToast('Email verification required', 'Verify your email before updating products.', 'error');
         return false;
+      }
+
+      if (patch.status === 'active') {
+        const existingProduct = products.find((p) => p.id === productId);
+        if (existingProduct && existingProduct.status !== 'active' && myStore) {
+          const activeCount = products.filter(
+            (p) => p.storeId === myStore.id && p.status === 'active'
+          ).length;
+          const effectiveAllowance = getEffectiveListingAllowance(myStore);
+          if (activeCount >= effectiveAllowance) {
+            pushToast(
+              'Listing limit reached',
+              `Your store allows up to ${effectiveAllowance} active products. Upgrade your listing package or pause another product first.`,
+              'warning'
+            );
+            return false;
+          }
+        }
       }
 
       const firestorePatch: Record<string, unknown> = {
@@ -3123,7 +3637,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       pushToast('Product updated', localPatch.title, 'success');
       return true;
     },
-    [firebaseUser, isDemoMode, pushToast]
+    [firebaseUser, isDemoMode, myStore, products, pushToast]
   );
 
   const removeVendorProduct = useCallback(
@@ -3207,7 +3721,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         durationMinutes,
         location: cleanLocation,
         availableSlots: cleanSlots,
-        rating: 5,
+        rating: 0,
         reviewCount: 0,
         status: input.status || 'active',
         ...(visualVariant ? { visualVariant } : {}),
@@ -3228,7 +3742,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           durationMinutes,
           location: cleanLocation,
           availableSlots: cleanSlots,
-          rating: 5,
+          rating: 0,
           reviewCount: 0,
           status: input.status || 'active',
           createdAt: serverTimestamp(),
@@ -3719,8 +4233,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         category: app.category,
         location: app.location,
         verified: existingStoreVerified,
-        rating: 5,
+        rating: 0,
         reviewCount: 0,
+        followersCount: 0,
+        listingAllowance: FREE_LISTING_ALLOWANCE,
         status: 'active',
         accentTone: 'blue',
         createdAt: now,
@@ -3756,8 +4272,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               category: app.category.slice(0, 60),
               location: app.location.slice(0, 120),
               verified: false,
-              rating: 5,
+              rating: 0,
               reviewCount: 0,
+              followersCount: 0,
+              listingAllowance: FREE_LISTING_ALLOWANCE,
               status: 'active',
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -4567,19 +5085,93 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const toggleFollowStore = useCallback(
     async (storeId: string) => {
+      const activeUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile?.uid || '';
+      const targetStore =
+        stores.find((s) => s.id === storeId) || (myStore?.id === storeId ? myStore : undefined);
+      if (targetStore && activeUid && targetStore.ownerUid === activeUid) {
+        pushToast('Own store', 'You cannot follow your own store.', 'info');
+        return;
+      }
+      if (!activeUid && !isDemoMode) {
+        pushToast('Sign in required', 'Sign in to follow stores.', 'warning');
+        return;
+      }
+
       const exists = userInterests.favouriteStores.includes(storeId);
       const nextStores = exists
         ? userInterests.favouriteStores.filter((s) => s !== storeId)
         : [...userInterests.favouriteStores, storeId].slice(0, 100);
       await persistInterests({
         ...userInterests,
-        userId: profile?.uid || userInterests.userId,
+        userId: activeUid || userInterests.userId,
         favouriteStores: nextStores,
         updatedAt: new Date().toISOString(),
       });
+
+      let delta = exists ? -1 : 1;
+      if (firebaseUser && !isDemoMode) {
+        try {
+          const followerRef = doc(db, 'stores', storeId, 'followers', firebaseUser.uid);
+          const storeRef = doc(db, 'stores', storeId);
+          const [followerSnap, storeSnap] = await Promise.all([getDoc(followerRef), getDoc(storeRef)]);
+          const currentCount =
+            storeSnap.exists() && typeof storeSnap.data()?.followersCount === 'number'
+              ? Math.max(0, Math.trunc(Number(storeSnap.data()?.followersCount || 0)))
+              : 0;
+          const batch = writeBatch(db);
+          let hasBatchOps = false;
+          if (!exists) {
+            if (!followerSnap.exists() && storeSnap.exists() && storeSnap.data()?.ownerUid !== firebaseUser.uid) {
+              batch.set(followerRef, {
+                userId: firebaseUser.uid,
+                storeId,
+                createdAt: serverTimestamp(),
+              });
+              batch.update(storeRef, {
+                followersCount: increment(1),
+                updatedAt: serverTimestamp(),
+              });
+              hasBatchOps = true;
+            } else {
+              delta = 0;
+            }
+          } else {
+            if (followerSnap.exists()) {
+              batch.delete(followerRef);
+              if (currentCount >= 1) {
+                batch.update(storeRef, {
+                  followersCount: increment(-1),
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                delta = 0;
+              }
+              hasBatchOps = true;
+            } else {
+              delta = 0;
+            }
+          }
+          if (hasBatchOps) {
+            await batch.commit();
+          }
+        } catch (err) {
+          console.warn('Could not sync store follower count:', err);
+        }
+      }
+
+      if (delta !== 0) {
+        publicStoresRef.current = publicStoresRef.current.map((s) =>
+          s.id === storeId ? { ...s, followersCount: Math.max(0, (s.followersCount ?? 0) + delta) } : s
+        );
+        ownedStoresRef.current = ownedStoresRef.current.map((s) =>
+          s.id === storeId ? { ...s, followersCount: Math.max(0, (s.followersCount ?? 0) + delta) } : s
+        );
+        syncStoresFromRefs();
+      }
+
       pushToast(exists ? 'Store unfollowed' : 'Store followed', exists ? undefined : 'You will be alerted about new listings.', 'info');
     },
-    [persistInterests, profile?.uid, pushToast, userInterests]
+    [firebaseUser, isDemoMode, myStore, persistInterests, profile?.uid, pushToast, stores, syncStoresFromRefs, userInterests]
   );
 
   const toggleFavouriteCategory = useCallback(
@@ -4644,6 +5236,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
 
       const buyerUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile.uid;
+      if (input.vendorUid && input.vendorUid === buyerUid) {
+        pushToast('Own store', 'You cannot message your own store.', 'info');
+        return '';
+      }
       const existing = conversationsRef.current.find(
         (c) => c.storeId === input.storeId && c.buyerUid === buyerUid
       );
@@ -5025,6 +5621,360 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [firebaseUser, isDemoMode, profile]
   );
 
+  // Support Chat actions (User <-> Admin)
+  const sendSupportMessage = useCallback(
+    async (
+      text: string,
+      options?: {
+        threadId?: string;
+        messageId?: string;
+        subject?: string;
+        replyTo?: { id: string; senderName: string; text: string };
+      }
+    ): Promise<boolean> => {
+      const clean = text.trim().slice(0, 1000);
+      if (!clean || !profile) {
+        if (!profile) {
+          pushToast('Sign in required', 'Please sign in to chat with YardPlug Admin.', 'warning');
+        }
+        return false;
+      }
+
+      const activeUid = firebaseUser && !isDemoMode ? firebaseUser.uid : profile.uid;
+      const isSendingAsAdmin = Boolean(isAdminFlag && options?.threadId);
+      const targetThreadId = (options?.threadId?.trim() || `sup_${activeUid}`).slice(0, 128);
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetThreadId)) return false;
+
+      const requestedId = options?.messageId?.trim();
+      const msgId =
+        requestedId && /^[a-zA-Z0-9_-]{4,128}$/.test(requestedId)
+          ? requestedId
+          : createSafeId('supmsg');
+      const senderRole: SupportSenderRole = isSendingAsAdmin ? 'admin' : 'user';
+      const senderName = isSendingAsAdmin
+        ? 'YardPlug Support'
+        : (profile.displayName || 'YardPlug User').trim().slice(0, 100) || 'User';
+
+      const replyRaw = options?.replyTo;
+      const cleanReplyId =
+        replyRaw?.id && /^[a-zA-Z0-9_-]{1,128}$/.test(replyRaw.id.trim())
+          ? replyRaw.id.trim()
+          : '';
+      const cleanReplySender = replyRaw?.senderName ? replyRaw.senderName.trim().slice(0, 100) : '';
+      const cleanReplyText = replyRaw?.text ? replyRaw.text.trim().slice(0, 240) : '';
+
+      const existingThread =
+        supportThreadsRef.current.find((t) => t.id === targetThreadId) ??
+        (mySupportThreadRef.current?.id === targetThreadId ? mySupportThreadRef.current : null);
+      const cleanSubject = options?.subject?.trim().slice(0, 120) || existingThread?.subject || undefined;
+      const nowIso = new Date().toISOString();
+
+      const myStoreMatch = stores.find((s) => s.ownerUid === activeUid);
+      const cleanUserName = isSendingAsAdmin
+        ? existingThread?.userName || 'YardPlug User'
+        : (profile.displayName || 'YardPlug User').trim().slice(0, 100) || 'User';
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          if (!existingThread) {
+            if (isSendingAsAdmin) {
+              pushToast('Support thread not found', 'Cannot message an unknown support thread.', 'error');
+              return false;
+            }
+            const threadPayload: Record<string, unknown> = {
+              id: targetThreadId,
+              userUid: firebaseUser.uid,
+              userName: cleanUserName,
+              vendorStatus: profile.vendorStatus || 'none',
+              status: 'open',
+              lastMessageText: clean.slice(0, 240),
+              lastSenderUid: firebaseUser.uid,
+              lastSenderRole: 'user',
+              userUnreadCount: 0,
+              adminUnreadCount: 1,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            if (profile.email) threadPayload.userEmail = profile.email.trim().slice(0, 160);
+            if (myStoreMatch?.name) threadPayload.storeName = myStoreMatch.name.trim().slice(0, 100);
+            if (cleanSubject) threadPayload.subject = cleanSubject;
+            await setDoc(doc(db, 'supportThreads', targetThreadId), threadPayload);
+          }
+
+          const msgPayload: Record<string, unknown> = {
+            id: msgId,
+            senderUid: firebaseUser.uid,
+            senderName,
+            senderRole,
+            text: clean,
+            createdAt: serverTimestamp(),
+          };
+          if (cleanReplyId && cleanReplyText) {
+            msgPayload.replyToId = cleanReplyId;
+            if (cleanReplySender) msgPayload.replyToSenderName = cleanReplySender;
+            msgPayload.replyToText = cleanReplyText;
+          }
+          await setDoc(doc(db, 'supportThreads', targetThreadId, 'messages', msgId), msgPayload);
+
+          if (existingThread) {
+            const safeUserUnread = Math.max(0, Math.min(99999, Math.trunc(Number(existingThread.userUnreadCount) || 0)));
+            const safeAdminUnread = Math.max(0, Math.min(99999, Math.trunc(Number(existingThread.adminUnreadCount) || 0)));
+            const threadPatch: Record<string, unknown> = {
+              lastMessageText: clean.slice(0, 240),
+              lastSenderUid: firebaseUser.uid,
+              lastSenderRole: senderRole,
+              userUnreadCount: senderRole === 'admin' ? safeUserUnread + 1 : 0,
+              adminUnreadCount: senderRole === 'user' ? safeAdminUnread + 1 : 0,
+              status: 'open',
+              updatedAt: serverTimestamp(),
+            };
+            if (cleanSubject) threadPatch.subject = cleanSubject;
+            if (!isSendingAsAdmin) {
+              threadPatch.userName = cleanUserName;
+              threadPatch.vendorStatus = profile.vendorStatus || 'none';
+              if (profile.email) threadPatch.userEmail = profile.email.trim().slice(0, 160);
+              if (myStoreMatch?.name) threadPatch.storeName = myStoreMatch.name.trim().slice(0, 100);
+            }
+            await updateDoc(doc(db, 'supportThreads', targetThreadId), threadPatch);
+          }
+
+          if (senderRole === 'admin' && existingThread?.userUid && existingThread.userUid !== firebaseUser.uid) {
+            const sourceEventId = `support_${targetThreadId}_${msgId}`;
+            const notifId = await makeDeterministicNotifId(existingThread.userUid, sourceEventId);
+            await setDoc(doc(db, 'notifications', notifId), {
+              id: notifId,
+              userId: existingThread.userUid,
+              type: 'support_admin_reply',
+              category: 'messages',
+              title: 'YardPlug Support replied',
+              body: clean.slice(0, 140),
+              actionUrl: '/profile?section=help',
+              sourceEventId: sourceEventId.slice(0, 160),
+              read: false,
+              createdAt: serverTimestamp(),
+            }).catch((err) => {
+              console.warn('Could not create user support reply notification:', err);
+            });
+          }
+        } catch (err) {
+          console.warn('Could not send support message:', err);
+          pushToast(
+            'Could not send message',
+            err instanceof Error ? err.message : 'Please check your connection and try again.',
+            'error'
+          );
+          return false;
+        }
+      }
+
+      const nextThread: SupportThread = {
+        id: targetThreadId,
+        userUid: existingThread?.userUid || activeUid,
+        userName: cleanUserName,
+        userEmail: existingThread?.userEmail || profile.email,
+        vendorStatus: existingThread?.vendorStatus || profile.vendorStatus,
+        storeName: existingThread?.storeName || myStoreMatch?.name,
+        subject: cleanSubject,
+        status: 'open',
+        lastMessageText: clean.slice(0, 240),
+        lastSenderUid: activeUid,
+        lastSenderRole: senderRole,
+        userUnreadCount: senderRole === 'admin' ? (existingThread?.userUnreadCount || 0) + 1 : 0,
+        adminUnreadCount: senderRole === 'user' ? (existingThread?.adminUnreadCount || 0) + 1 : 0,
+        createdAt: existingThread?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      if (!isSendingAsAdmin || targetThreadId === `sup_${activeUid}`) {
+        mySupportThreadRef.current = nextThread;
+        setMySupportThread(nextThread);
+      }
+      const nextList = [
+        nextThread,
+        ...supportThreadsRef.current.filter((t) => t.id !== targetThreadId),
+      ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      supportThreadsRef.current = nextList;
+      setSupportThreads(nextList);
+
+      return true;
+    },
+    [firebaseUser, isAdminFlag, isDemoMode, profile, pushToast, stores]
+  );
+
+  const editSupportMessage = useCallback(
+    async (
+      threadId: string,
+      messageId: string,
+      newText: string,
+      isLatestMessage = false
+    ): Promise<boolean> => {
+      const clean = newText.trim().slice(0, 1000);
+      if (!clean || !profile) return false;
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(threadId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(messageId)) {
+        return false;
+      }
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await updateDoc(doc(db, 'supportThreads', threadId, 'messages', messageId), {
+            text: clean,
+            editedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          pushToast(
+            'Could not edit message',
+            err instanceof Error ? err.message : 'You can only edit messages you sent.',
+            'error'
+          );
+          return false;
+        }
+
+        if (isLatestMessage) {
+          await updateDoc(doc(db, 'supportThreads', threadId), {
+            lastMessageText: clean.slice(0, 240),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      }
+
+      if (isLatestMessage) {
+        const nowIso = new Date().toISOString();
+        if (mySupportThreadRef.current?.id === threadId) {
+          const updated = { ...mySupportThreadRef.current, lastMessageText: clean.slice(0, 240), updatedAt: nowIso };
+          mySupportThreadRef.current = updated;
+          setMySupportThread(updated);
+        }
+        const nextList = supportThreadsRef.current.map((t) =>
+          t.id === threadId ? { ...t, lastMessageText: clean.slice(0, 240), updatedAt: nowIso } : t
+        );
+        supportThreadsRef.current = nextList;
+        setSupportThreads(nextList);
+      }
+      return true;
+    },
+    [firebaseUser, isDemoMode, profile, pushToast]
+  );
+
+  const deleteSupportMessage = useCallback(
+    async (
+      threadId: string,
+      messageId: string,
+      fallbackLatest: { text: string; senderUid: string; senderRole: SupportSenderRole } | null = null,
+      wasLatestMessage = false
+    ): Promise<boolean> => {
+      if (!profile) return false;
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(threadId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(messageId)) {
+        return false;
+      }
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          await deleteDoc(doc(db, 'supportThreads', threadId, 'messages', messageId));
+        } catch (err) {
+          pushToast(
+            'Could not delete message',
+            err instanceof Error ? err.message : 'You can only delete messages you sent.',
+            'error'
+          );
+          return false;
+        }
+
+        if (wasLatestMessage) {
+          await updateDoc(doc(db, 'supportThreads', threadId), {
+            lastMessageText: fallbackLatest ? fallbackLatest.text.slice(0, 240) : '',
+            lastSenderUid: fallbackLatest ? fallbackLatest.senderUid : '',
+            ...(fallbackLatest ? { lastSenderRole: fallbackLatest.senderRole } : {}),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      }
+
+      if (wasLatestMessage) {
+        const nowIso = new Date().toISOString();
+        const patch = {
+          lastMessageText: fallbackLatest ? fallbackLatest.text.slice(0, 240) : '',
+          lastSenderUid: fallbackLatest ? fallbackLatest.senderUid : '',
+          lastSenderRole: fallbackLatest ? fallbackLatest.senderRole : undefined,
+          updatedAt: nowIso,
+        };
+        if (mySupportThreadRef.current?.id === threadId) {
+          const updated = { ...mySupportThreadRef.current, ...patch };
+          mySupportThreadRef.current = updated;
+          setMySupportThread(updated);
+        }
+        const nextList = supportThreadsRef.current.map((t) =>
+          t.id === threadId ? { ...t, ...patch } : t
+        );
+        supportThreadsRef.current = nextList;
+        setSupportThreads(nextList);
+      }
+
+      return true;
+    },
+    [firebaseUser, isDemoMode, profile, pushToast]
+  );
+
+  const markSupportThreadRead = useCallback(
+    async (threadId: string, readerRole: SupportSenderRole) => {
+      if (!profile) return;
+      const thread =
+        supportThreadsRef.current.find((t) => t.id === threadId) ??
+        (mySupportThreadRef.current?.id === threadId ? mySupportThreadRef.current : null);
+      if (!thread) return;
+      const unread = readerRole === 'admin' ? thread.adminUnreadCount : thread.userUnreadCount;
+      if (unread === 0) return;
+
+      const patch =
+        readerRole === 'admin' ? { adminUnreadCount: 0 } : { userUnreadCount: 0 };
+      if (mySupportThreadRef.current?.id === threadId) {
+        const updated = { ...mySupportThreadRef.current, ...patch };
+        mySupportThreadRef.current = updated;
+        setMySupportThread(updated);
+      }
+      const nextList = supportThreadsRef.current.map((t) =>
+        t.id === threadId ? { ...t, ...patch } : t
+      );
+      supportThreadsRef.current = nextList;
+      setSupportThreads(nextList);
+
+      if (firebaseUser && !isDemoMode) {
+        await updateDoc(doc(db, 'supportThreads', threadId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    },
+    [firebaseUser, isDemoMode, profile]
+  );
+
+  const updateSupportThreadStatus = useCallback(
+    async (threadId: string, status: SupportThreadStatus) => {
+      if (!profile) return;
+      const nowIso = new Date().toISOString();
+      if (mySupportThreadRef.current?.id === threadId) {
+        const updated = { ...mySupportThreadRef.current, status, updatedAt: nowIso };
+        mySupportThreadRef.current = updated;
+        setMySupportThread(updated);
+      }
+      const nextList = supportThreadsRef.current.map((t) =>
+        t.id === threadId ? { ...t, status, updatedAt: nowIso } : t
+      );
+      supportThreadsRef.current = nextList;
+      setSupportThreads(nextList);
+
+      if (firebaseUser && !isDemoMode) {
+        await updateDoc(doc(db, 'supportThreads', threadId), {
+          status,
+          updatedAt: serverTimestamp(),
+        }).catch((err) => {
+          pushToast('Could not update support ticket', err instanceof Error ? err.message : 'Please try again.', 'error');
+        });
+      }
+    },
+    [firebaseUser, isDemoMode, profile, pushToast]
+  );
+
   // YardPlug Promote
   const expiredPromoSyncedRef = useRef<Set<string>>(new Set());
   const trackedPromoImpressionsRef = useRef<Set<string>>(new Set());
@@ -5125,7 +6075,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         : Math.max(MIN_PROMOTION_DAYS, Math.min(365, Math.round(input.durationDays)));
       const cleanRef = input.paymentReference.trim().slice(0, 120);
       if (cleanRef.length < 4) {
-        pushToast('Payment reference required', 'Complete payment or enter your transfer reference.', 'error');
+        pushToast('Payment reference required', 'Complete Flutterwave checkout first.', 'error');
         return false;
       }
 
@@ -5241,7 +6191,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       const cleanRef = input.paymentReference.trim().slice(0, 120);
       if (cleanRef.length < 4) {
-        pushToast('Payment reference required', 'Complete payment or enter your transfer reference.', 'error');
+        pushToast('Payment reference required', 'Complete Flutterwave checkout first.', 'error');
         return false;
       }
 
@@ -5647,7 +6597,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
       const cleanRef = input.paymentReference.trim().slice(0, 120);
       if (cleanRef.length < 4) {
-        pushToast('Reference required', 'Enter a valid transfer or payment reference (min 4 characters).', 'warning');
+        pushToast('Reference required', 'Enter a valid Flutterwave payment reference (min 4 characters).', 'warning');
         return false;
       }
       const imgRegex = /^(https?:\/\/.+|data:image\/(jpeg|png|webp);base64,.+)$/;
@@ -5968,6 +6918,153 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [firebaseUser, isAdminFlag, isDemoMode, pushToast]
   );
 
+  const activateListingPackagePurchase = useCallback(
+    async (input: {
+      packageId: string;
+      paymentReference: string;
+      flwTransactionId?: string;
+      payerName?: string;
+    }): Promise<boolean> => {
+      if (!profile || !myStore || profile.vendorStatus !== 'approved' || myStore.status !== 'active') {
+        pushToast('Active store required', 'Only active vendor stores can activate listing packages.', 'error');
+        return false;
+      }
+      const cleanRef = input.paymentReference.trim();
+      if (!/^YP-LP-[a-zA-Z0-9_-]{6,110}$/.test(cleanRef)) {
+        pushToast('Invalid payment reference', 'Complete Flutterwave checkout first to activate this package.', 'error');
+        return false;
+      }
+      const existingPurchase = listingPackagePurchases.find(
+        (p) => p.storeId === myStore.id && p.paymentReference === cleanRef
+      );
+      if (existingPurchase) {
+        return true;
+      }
+      const availablePackages = resolveAvailableListingPackages(listingPackages);
+      const pkg = availablePackages.find((p) => p.id === input.packageId);
+      if (!pkg) {
+        pushToast('Package not found', 'Selected listing package is no longer available.', 'error');
+        return false;
+      }
+
+      const purchaseId = `lpkg_${cleanRef.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 90)}`;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresAtMs = nowMs + pkg.durationDays * 86_400_000;
+      const expiresIso = new Date(expiresAtMs).toISOString();
+      const cleanPayerName = (input.payerName || '').trim().slice(0, 100);
+      const cleanFlwTxId = (input.flwTransactionId || '').trim().slice(0, 80);
+
+      const record: ListingPackagePurchase = {
+        id: purchaseId,
+        storeId: myStore.id,
+        vendorUid: profile.uid,
+        storeName: myStore.name.trim().slice(0, 100),
+        packageId: pkg.id,
+        packageName: pkg.name.slice(0, 100),
+        amountKobo: Math.max(0, Math.round(pkg.priceKobo)),
+        listingLimit: pkg.listingLimit,
+        durationDays: pkg.durationDays,
+        paymentMethod: 'flutterwave',
+        paymentStatus: 'verified',
+        paymentReference: cleanRef,
+        flwTransactionId: cleanFlwTxId || undefined,
+        payerName: cleanPayerName || undefined,
+        activatedAt: nowIso,
+        expiresAt: expiresIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      if (firebaseUser && !isDemoMode) {
+        try {
+          const batch = writeBatch(db);
+          const fsDoc: Record<string, unknown> = {
+            id: purchaseId,
+            storeId: myStore.id,
+            vendorUid: firebaseUser.uid,
+            storeName: record.storeName,
+            packageId: pkg.id,
+            packageName: record.packageName,
+            amountKobo: record.amountKobo,
+            listingLimit: pkg.listingLimit,
+            durationDays: pkg.durationDays,
+            paymentMethod: 'flutterwave',
+            paymentStatus: 'verified',
+            paymentReference: cleanRef,
+            expiresAt: Timestamp.fromMillis(expiresAtMs),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (cleanFlwTxId) fsDoc.flwTransactionId = cleanFlwTxId;
+          if (cleanPayerName) fsDoc.payerName = cleanPayerName;
+          batch.set(doc(db, 'listingPackagePurchases', purchaseId), fsDoc);
+
+          batch.update(doc(db, 'stores', myStore.id), {
+            listingAllowance: pkg.listingLimit,
+            activePackageId: pkg.id,
+            activePackageName: record.packageName,
+            activePackagePurchaseId: purchaseId,
+            packageExpiresAt: Timestamp.fromMillis(expiresAtMs),
+            updatedAt: serverTimestamp(),
+          });
+
+          const notifId = `notif_lpkg_${purchaseId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+          batch.set(doc(db, 'notifications', notifId), {
+            id: notifId,
+            userId: firebaseUser.uid,
+            type: 'listing_package_activated',
+            category: 'updates',
+            title: `${record.packageName} activated`,
+            body: `${record.storeName} can now publish up to ${pkg.listingLimit} active product listings for ${pkg.durationDays} days.`,
+            actionUrl: '/sell?tab=products',
+            sourceEventId: `listing_pkg_${purchaseId}`.slice(0, 160),
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+
+          await batch.commit();
+        } catch (err) {
+          console.warn('Failed to activate listing package:', err);
+          pushToast(
+            'Could not activate package',
+            err instanceof Error ? err.message : 'Please try verifying again or contact support.',
+            'error'
+          );
+          return false;
+        }
+      }
+
+      setListingPackagePurchases((prev) =>
+        prev.some((p) => p.id === purchaseId) ? prev : [record, ...prev]
+      );
+      const applyPackageToStore = (list: Store[]) =>
+        list.map((s) =>
+          s.id === myStore.id
+            ? {
+                ...s,
+                listingAllowance: pkg.listingLimit,
+                activePackageId: pkg.id,
+                activePackageName: record.packageName,
+                activePackagePurchaseId: purchaseId,
+                packageExpiresAt: expiresIso,
+                updatedAt: nowIso,
+              }
+            : s
+        );
+      publicStoresRef.current = applyPackageToStore(publicStoresRef.current);
+      ownedStoresRef.current = applyPackageToStore(ownedStoresRef.current);
+      setStores(applyPackageToStore);
+      pushToast(
+        `${record.packageName} active!`,
+        `You can now list up to ${pkg.listingLimit} active products for ${pkg.durationDays} days.`,
+        'success'
+      );
+      return true;
+    },
+    [firebaseUser, isDemoMode, listingPackagePurchases, listingPackages, myStore, profile, pushToast]
+  );
+
   // Hybrid Marketplace: Checkout Coming Soon Waitlist
   const subscribeToCheckoutWaitlist = useCallback(
     async (
@@ -6198,6 +7295,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }, 0);
   }, [conversations, profile]);
 
+  const adminSupportUnreadCount = useMemo(
+    () => supportThreads.reduce((acc, t) => acc + (t.adminUnreadCount || 0), 0),
+    [supportThreads]
+  );
+  const userSupportUnreadCount = mySupportThread?.userUnreadCount ?? 0;
+
   const value: MarketplaceContextValue = {
     authReady,
     firebaseUser,
@@ -6248,6 +7351,16 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     editMessage,
     deleteMessage,
     markConversationRead,
+    mySupportThread,
+    supportThreads,
+    supportThreadsLoading,
+    adminSupportUnreadCount,
+    userSupportUnreadCount,
+    sendSupportMessage,
+    editSupportMessage,
+    deleteSupportMessage,
+    markSupportThreadRead,
+    updateSupportThreadStatus,
     promotions,
     submitPromotion,
     renewPromotion,
@@ -6257,8 +7370,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     trackPromotionProductView,
     logPromotionDirectSale,
     listingPackages,
+    listingPackagePurchases,
     saveListingPackage,
     deleteListingPackage,
+    activateListingPackagePurchase,
     checkoutWaitlist,
     subscribeToCheckoutWaitlist,
     toggleListingSponsored,
@@ -6273,6 +7388,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     products,
     services,
     reviews,
+    storesLoaded,
+    productsLoaded,
+    servicesLoaded,
+    catalogLoaded: storesLoaded && productsLoaded && servicesLoaded,
     favorites,
     toggleFavorite,
     addReview,
@@ -6291,6 +7410,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     orders,
     bookings,
     placeOrder,
+    recordDirectSale,
     verifyPaymentSimulation,
     updateOrderStatus,
     deleteOrder,

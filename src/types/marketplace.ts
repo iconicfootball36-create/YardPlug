@@ -105,12 +105,16 @@ export interface Store {
   verifiedPaidAt?: string;
   rating: number;
   reviewCount: number;
+  followersCount?: number;
   status: 'active' | 'suspended';
   accentTone?: 'blue' | 'lime' | 'charcoal' | 'slate';
   whatsappPhone?: string;
   enableWhatsAppContact?: boolean;
   listingAllowance?: number;
   activePackageId?: string;
+  activePackageName?: string;
+  activePackagePurchaseId?: string;
+  packageExpiresAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -204,6 +208,8 @@ export interface Order {
   itemsSummary: string;
   pickupCode?: string;
   deliveryInformation?: string;
+  source?: 'online_checkout' | 'direct_sale';
+  buyerNote?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -386,7 +392,7 @@ export interface UserPresence {
 
 export type PromotionStatus = 'pending' | 'approved' | 'rejected' | 'active' | 'ended';
 export type PromotionPlanId = 'promo_3d' | 'promo_7d' | 'promo_14d' | 'promo_30d';
-export type PromotionPaymentMethod = 'flutterwave' | 'bank_transfer';
+export type PromotionPaymentMethod = 'flutterwave';
 export type PromotionPaymentStatus = 'pending_verification' | 'paid' | 'verified' | 'failed';
 
 export interface Promotion {
@@ -423,7 +429,7 @@ export interface Promotion {
   updatedAt: string;
 }
 
-export type VerificationPaymentMethod = 'bank_transfer' | 'flutterwave_pending';
+export type VerificationPaymentMethod = 'flutterwave' | 'flutterwave_pending';
 export type VerificationRequestStatus = 'pending' | 'approved' | 'rejected';
 
 export interface VerificationRequest {
@@ -462,6 +468,27 @@ export interface ListingPackage {
   isAvailable: boolean;
   isPopular?: boolean;
   sortOrder: number;
+}
+
+export interface ListingPackagePurchase {
+  id: string;
+  storeId: string;
+  vendorUid: string;
+  storeName: string;
+  packageId: string;
+  packageName: string;
+  listingLimit: number;
+  durationDays: number;
+  amountKobo: number;
+  paymentMethod: 'flutterwave';
+  paymentStatus: 'verified';
+  paymentReference: string;
+  flwTransactionId?: string;
+  payerName?: string;
+  activatedAt?: string;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CheckoutWaitlistEntry {
@@ -534,6 +561,41 @@ export interface AdminAuditLog {
   action: string;
   targetPath: string;
   note?: string;
+  createdAt: string;
+}
+
+export type SupportThreadStatus = 'open' | 'resolved';
+export type SupportSenderRole = 'user' | 'admin';
+
+export interface SupportThread {
+  id: string;
+  userUid: string;
+  userName: string;
+  userEmail?: string;
+  vendorStatus?: VendorStatus;
+  storeName?: string;
+  subject?: string;
+  status: SupportThreadStatus;
+  lastMessageText?: string;
+  lastSenderUid?: string;
+  lastSenderRole?: SupportSenderRole;
+  userUnreadCount: number;
+  adminUnreadCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupportMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: SupportSenderRole;
+  text: string;
+  replyToId?: string;
+  replyToSenderName?: string;
+  replyToText?: string;
+  editedAt?: string;
+  updatedAt?: string;
   createdAt: string;
 }
 

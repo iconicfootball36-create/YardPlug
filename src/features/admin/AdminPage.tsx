@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
+  ArrowLeft,
   BadgeCheck,
   Ban,
-  Building2,
   CheckCircle2,
   CreditCard,
   ExternalLink,
   Eye,
   FileText,
+  Headphones,
   History,
   Image as ImageIcon,
   Lock,
@@ -26,7 +27,9 @@ import {
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { useMarketplace } from '../../app/MarketplaceContext';
 import { AuthCheckingState } from '../../components/AuthCheckingState';
+import { SupportChatPanel } from '../../components/SupportChatPanel';
 import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
+import { DEFAULT_LISTING_PACKAGES } from '../../constants/listingPackages';
 import {
   getEffectivePromotionStatus,
   getPromotionDaysRemaining,
@@ -48,8 +51,33 @@ import {
   VendorInternalNote,
 } from '../../types/marketplace';
 import { BLUE_TICK_FEE_KOBO, NIGERIA_LOCATIONS, formatDateUTC, formatNaira, nairaToKobo } from '../../utils/format';
+import { formatRelativeTime } from '../../utils/time';
 
-type AdminTab = 'analytics' | 'vendors' | 'bluetick' | 'promotions' | 'packages' | 'waitlist' | 'campaigns' | 'listings' | 'reports' | 'logs';
+type AdminTab =
+  | 'analytics'
+  | 'vendors'
+  | 'support'
+  | 'bluetick'
+  | 'promotions'
+  | 'packages'
+  | 'waitlist'
+  | 'campaigns'
+  | 'listings'
+  | 'reports'
+  | 'logs';
+const VALID_ADMIN_TABS: AdminTab[] = [
+  'analytics',
+  'vendors',
+  'support',
+  'bluetick',
+  'promotions',
+  'packages',
+  'waitlist',
+  'campaigns',
+  'listings',
+  'reports',
+  'logs',
+];
 type DateFilter = 'all' | 'today' | '7d' | '30d';
 
 export const AdminPage: React.FC = () => {
@@ -76,6 +104,7 @@ export const AdminPage: React.FC = () => {
     moderateListing,
     toggleListingSponsored,
     listingPackages,
+    listingPackagePurchases,
     saveListingPackage,
     deleteListingPackage,
     checkoutWaitlist,
@@ -85,10 +114,39 @@ export const AdminPage: React.FC = () => {
     createNotificationCampaign,
     cancelNotificationCampaign,
     previewNotificationCampaign,
+    supportThreads,
+    supportThreadsLoading,
+    adminSupportUnreadCount,
     pushToast,
   } = useMarketplace();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<AdminTab>('analytics');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTabParam = searchParams.get('tab') as AdminTab | null;
+  const [tab, setTab] = useState<AdminTab>(
+    initialTabParam && VALID_ADMIN_TABS.includes(initialTabParam) ? initialTabParam : 'analytics'
+  );
+  const [supportSearch, setSupportSearch] = useState('');
+  const [supportFilter, setSupportFilter] = useState<'all' | 'open' | 'unread' | 'resolved'>('all');
+  const [selectedSupportId, setSelectedSupportId] = useState<string | null>(null);
+  const [mobileShowSupportThread, setMobileShowSupportThread] = useState(false);
+
+  useEffect(() => {
+    const param = searchParams.get('tab') as AdminTab | null;
+    if (param && VALID_ADMIN_TABS.includes(param) && param !== tab) {
+      setTab(param);
+    }
+  }, [searchParams, tab]);
+
+  const selectTab = (next: AdminTab) => {
+    setTab(next);
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === 'analytics') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', next);
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
   const [campTitle, setCampTitle] = useState('');
   const [campMessage, setCampMessage] = useState('');
   const [campAudience, setCampAudience] = useState<CampaignAudience>('all_users');
@@ -336,6 +394,39 @@ export const AdminPage: React.FC = () => {
     return auditLogs.filter((l) => l.targetPath === target);
   }, [auditLogs, selectedApp]);
 
+  const filteredSupportThreads = useMemo(() => {
+    const q = supportSearch.trim().toLowerCase();
+    return supportThreads.filter((t) => {
+      if (supportFilter === 'open' && t.status !== 'open') return false;
+      if (supportFilter === 'resolved' && t.status !== 'resolved') return false;
+      if (supportFilter === 'unread' && (t.adminUnreadCount || 0) <= 0) return false;
+      if (q) {
+        const hay = [t.userName, t.userEmail, t.storeName, t.subject, t.lastMessageText]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [supportFilter, supportSearch, supportThreads]);
+
+  useEffect(() => {
+    if (!selectedSupportId && filteredSupportThreads.length > 0) {
+      setSelectedSupportId(filteredSupportThreads[0].id);
+    } else if (
+      selectedSupportId &&
+      !supportThreads.some((t) => t.id === selectedSupportId)
+    ) {
+      setSelectedSupportId(filteredSupportThreads[0]?.id ?? null);
+    }
+  }, [filteredSupportThreads, selectedSupportId, supportThreads]);
+
+  const selectedSupportThread = useMemo(
+    () => supportThreads.find((t) => t.id === selectedSupportId) ?? null,
+    [selectedSupportId, supportThreads]
+  );
+
   const handleOpenEvidence = async (path: string) => {
     if (evidenceUrls[path]) return;
     setLoadingEvidencePath(path);
@@ -407,6 +498,12 @@ export const AdminPage: React.FC = () => {
           [
             ['analytics', 'Analytics'],
             ['vendors', `Applications (${actionableCount})`],
+            [
+              'support',
+              adminSupportUnreadCount > 0
+                ? `Support Chat (${adminSupportUnreadCount})`
+                : 'Support Chat',
+            ],
             ['bluetick', `Verified (${pendingBlueTickCount})`],
             ['promotions', `Promotions (${promotions.filter((p) => p.status === 'pending').length})`],
             ['packages', `Packages (${listingPackages.length})`],
@@ -420,7 +517,7 @@ export const AdminPage: React.FC = () => {
           <button
             key={key}
             type="button"
-            onClick={() => setTab(key)}
+            onClick={() => selectTab(key)}
             className={`min-h-[40px] px-4 rounded-xl border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 ${
               tab === key
                 ? 'bg-[#172C35] text-white border-[#172C35]'
@@ -616,7 +713,7 @@ export const AdminPage: React.FC = () => {
                 id="bt-decline-note"
                 value={blueTickDeclineNote}
                 onChange={(e) => setBlueTickDeclineNote(e.target.value)}
-                placeholder="e.g., ID blurry or transfer reference not found"
+                placeholder="e.g., ID blurry or payment reference not found"
                 className="w-full min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-sm"
               />
             </div>
@@ -628,7 +725,7 @@ export const AdminPage: React.FC = () => {
                 id="bt-admin-note"
                 value={blueTickAdminNote}
                 onChange={(e) => setBlueTickAdminNote(e.target.value)}
-                placeholder="e.g., Verified Student ID & bank alert matched"
+                placeholder="e.g., Verified Student ID & Flutterwave payment matched"
                 className="w-full min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-sm"
               />
             </div>
@@ -666,8 +763,7 @@ export const AdminPage: React.FC = () => {
                         )}
                       </div>
                       <p className="text-xs text-slate-600 tabular-nums">
-                        {formatNaira(req.amountKobo)} ·{' '}
-                        {req.paymentMethod === 'bank_transfer' ? 'Bank Transfer' : 'Flutterwave / Card'} · Ref:{' '}
+                        {formatNaira(req.amountKobo)} · Flutterwave / Card · Ref:{' '}
                         <span className="font-mono font-semibold text-[#172C35]">{req.paymentReference}</span>
                         {req.payerName ? ` · Payer: ${req.payerName}` : ''}
                       </p>
@@ -750,7 +846,7 @@ export const AdminPage: React.FC = () => {
 
                     {req.status === 'pending' && (
                       <div className="flex flex-wrap gap-2 shrink-0">
-                        {req.paymentMethod === 'flutterwave_pending' && (
+                        {Boolean(req.paymentReference) && (
                           <button
                             type="button"
                             disabled={checkingFlwId === req.id || busyAction !== null}
@@ -911,12 +1007,8 @@ export const AdminPage: React.FC = () => {
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
                           <span className="inline-flex items-center gap-1 font-medium text-[#172C35]">
-                            {promo.paymentMethod === 'bank_transfer' ? (
-                              <Building2 className="w-3.5 h-3.5 text-slate-500" />
-                            ) : (
-                              <CreditCard className="w-3.5 h-3.5 text-[#2457D6]" />
-                            )}
-                            {promo.paymentMethod === 'bank_transfer' ? 'Bank Transfer' : 'Flutterwave / Card'}
+                            <CreditCard className="w-3.5 h-3.5 text-[#2457D6]" />
+                            Flutterwave / Card
                           </span>
                           <span>
                             Payment:{' '}
@@ -1425,6 +1517,7 @@ export const AdminPage: React.FC = () => {
       )}
 
       {tab === 'packages' && (
+        <div className="space-y-6">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={async (e) => {
@@ -1471,7 +1564,7 @@ export const AdminPage: React.FC = () => {
               )}
             </div>
             <p className="text-xs text-slate-500">
-              Configure vendor listing packages dynamically in Firestore. Prices are stored in integer kobo and never hardcoded.
+              Configure vendor listing packages dynamically in Firestore. Free stores include 5 active product listings; paid plans unlock higher caps via Flutterwave for each plan&apos;s duration.
             </p>
             <input
               required
@@ -1551,52 +1644,138 @@ export const AdminPage: React.FC = () => {
             </button>
           </form>
 
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
-            {listingPackages.length === 0 ? (
-              <p className="p-6 text-sm text-slate-500">No configurable listing packages created yet.</p>
-            ) : (
-              listingPackages.map((pkg) => (
-                <div key={pkg.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-bold text-[#172C35]">
-                      {pkg.name}{' '}
-                      <span className="text-[#2457D6] tabular-nums">· {formatNaira(pkg.priceKobo)}</span>
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Up to {pkg.listingLimit} listings · {pkg.durationDays} days ·{' '}
-                      {pkg.isAvailable ? 'Active' : 'Hidden'}
-                    </p>
-                    {pkg.description && <p className="text-xs text-slate-600 mt-0.5">{pkg.description}</p>}
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingPkgId(pkg.id);
-                        setPkgName(pkg.name);
-                        setPkgDesc(pkg.description || '');
-                        setPkgPriceNaira(String(Math.round(pkg.priceKobo / 100)));
-                        setPkgLimit(String(pkg.listingLimit));
-                        setPkgDays(String(pkg.durationDays));
-                        setPkgSort(String(pkg.sortOrder));
-                        setPkgAvailable(pkg.isAvailable);
-                      }}
-                      className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void deleteListingPackage(pkg.id)}
-                      className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-rose-700"
-                    >
-                      Delete
-                    </button>
-                  </div>
+          <div className="lg:col-span-7 space-y-4">
+            <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
+              <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-[#172C35]">Active listing plans</h3>
+                  <p className="text-xs text-slate-500">
+                    Recommended defaults (₦500 / ₦1,000 / ₦2,500) are shown to sellers unless customized here.
+                  </p>
                 </div>
-              ))
-            )}
+                {DEFAULT_LISTING_PACKAGES.some((def) => {
+                  const existing = listingPackages.find((p) => p.id === def.id);
+                  return (
+                    !existing ||
+                    existing.priceKobo !== def.priceKobo ||
+                    existing.listingLimit !== def.listingLimit ||
+                    existing.durationDays !== def.durationDays
+                  );
+                }) && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      void runDecision('seed_default_packages', async () => {
+                        for (const def of DEFAULT_LISTING_PACKAGES) {
+                          const existing = listingPackages.find((p) => p.id === def.id);
+                          if (
+                            !existing ||
+                            existing.priceKobo !== def.priceKobo ||
+                            existing.listingLimit !== def.listingLimit ||
+                            existing.durationDays !== def.durationDays
+                          ) {
+                            await saveListingPackage(def);
+                          }
+                        }
+                      })
+                    }
+                    className="min-h-[34px] px-3 rounded-lg border border-[#2457D6]/30 bg-[#2457D6]/5 text-[#2457D6] text-xs font-semibold hover:bg-[#2457D6]/10"
+                  >
+                    {busyAction === 'seed_default_packages'
+                      ? 'Saving plans…'
+                      : 'Sync recommended ₦500 / ₦1,000 / ₦2,500'}
+                  </button>
+                )}
+              </div>
+              {listingPackages.length === 0 ? (
+                <p className="p-6 text-sm text-slate-500">
+                  No custom Firestore listing packages yet — sellers automatically see the 3 recommended Starter (₦500), Growth (₦1,000), and Pro (₦2,500) plans.
+                </p>
+              ) : (
+                listingPackages.map((pkg) => (
+                  <div key={pkg.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-[#172C35]">
+                        {pkg.name}{' '}
+                        <span className="text-[#2457D6] tabular-nums">· {formatNaira(pkg.priceKobo)}</span>
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Up to {pkg.listingLimit} listings · {pkg.durationDays} days ·{' '}
+                        {pkg.isAvailable ? 'Active' : 'Hidden'}
+                      </p>
+                      {pkg.description && <p className="text-xs text-slate-600 mt-0.5">{pkg.description}</p>}
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPkgId(pkg.id);
+                          setPkgName(pkg.name);
+                          setPkgDesc(pkg.description || '');
+                          setPkgPriceNaira(String(Math.round(pkg.priceKobo / 100)));
+                          setPkgLimit(String(pkg.listingLimit));
+                          setPkgDays(String(pkg.durationDays));
+                          setPkgSort(String(pkg.sortOrder));
+                          setPkgAvailable(pkg.isAvailable);
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteListingPackage(pkg.id)}
+                        className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-rose-700"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
+              <div className="p-4 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#172C35]">
+                  Recent Package Upgrades ({listingPackagePurchases.length})
+                </h3>
+                <span className="text-xs font-bold text-[#2457D6] tabular-nums">
+                  Revenue:{' '}
+                  {formatNaira(
+                    listingPackagePurchases.reduce((acc, p) => acc + (p.amountKobo || 0), 0)
+                  )}
+                </span>
+              </div>
+              {listingPackagePurchases.length === 0 ? (
+                <p className="p-6 text-sm text-slate-500">No paid listing package upgrades yet.</p>
+              ) : (
+                listingPackagePurchases.map((purchase) => (
+                  <div key={purchase.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[#172C35]">
+                        {purchase.storeName} ·{' '}
+                        <span className="text-[#2457D6]">{purchase.packageName}</span>
+                      </p>
+                      <p className="text-slate-500">
+                        {purchase.listingLimit} slots · Ref{' '}
+                        <span className="font-mono text-[#172C35]">{purchase.paymentReference}</span>
+                        {purchase.payerName ? ` · ${purchase.payerName}` : ''}
+                      </p>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <p className="font-bold text-emerald-700">{formatNaira(purchase.amountKobo)}</p>
+                      <p className="text-[11px] text-slate-500">
+                        Expires {formatDateUTC(purchase.expiresAt)}
+                      </p>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
+        </div>
         </div>
       )}
 
@@ -1671,6 +1850,174 @@ export const AdminPage: React.FC = () => {
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {tab === 'support' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Support Inbox List */}
+          <div
+            className={`lg:col-span-4 bg-white border border-slate-200 rounded-2xl overflow-hidden ${
+              mobileShowSupportThread ? 'hidden lg:block' : 'block'
+            }`}
+          >
+            <div className="p-4 border-b border-slate-100 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Headphones className="w-4 h-4 text-[#2457D6]" />
+                  <h2 className="text-sm font-bold text-[#172C35]">
+                    Support Inbox ({supportThreads.length})
+                  </h2>
+                </div>
+                {adminSupportUnreadCount > 0 && (
+                  <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-[#B8E34A] text-[#172C35] text-[11px] font-bold inline-flex items-center justify-center tabular-nums">
+                    {adminSupportUnreadCount} unread
+                  </span>
+                )}
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  value={supportSearch}
+                  onChange={(e) => setSupportSearch(e.target.value)}
+                  placeholder="Search user, store, or message…"
+                  className="w-full min-h-[38px] pl-9 pr-3 rounded-xl border border-slate-200 text-xs focus:border-[#2457D6] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                {(
+                  [
+                    ['all', 'All'],
+                    ['open', 'Open'],
+                    ['unread', 'Unread'],
+                    ['resolved', 'Resolved'],
+                  ] as const
+                ).map(([filterKey, label]) => (
+                  <button
+                    key={filterKey}
+                    type="button"
+                    onClick={() => setSupportFilter(filterKey)}
+                    className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold border whitespace-nowrap shrink-0 ${
+                      supportFilter === filterKey
+                        ? 'bg-[#172C35] text-white border-[#172C35]'
+                        : 'bg-white text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+              {supportThreadsLoading ? (
+                <p className="p-6 text-xs text-slate-500 text-center">Loading support messages…</p>
+              ) : filteredSupportThreads.length === 0 ? (
+                <p className="p-6 text-xs text-slate-500 text-center">
+                  {supportThreads.length === 0
+                    ? 'No support messages from users yet.'
+                    : 'No support threads match your current filter.'}
+                </p>
+              ) : (
+                filteredSupportThreads.map((t) => {
+                  const active = selectedSupportId === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedSupportId(t.id);
+                        setMobileShowSupportThread(true);
+                      }}
+                      className={`w-full p-4 text-left hover:bg-slate-50 transition-colors ${
+                        active ? 'bg-[#2457D6]/5' : ''
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-sm font-bold text-[#172C35] truncate">{t.userName}</p>
+                            {t.storeName && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 truncate max-w-[120px]">
+                                {t.storeName}
+                              </span>
+                            )}
+                          </div>
+                          {t.subject && (
+                            <p className="text-[11px] font-medium text-[#2457D6] truncate mt-0.5">
+                              {t.subject}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className="text-[10px] text-slate-400">
+                            {formatRelativeTime(t.updatedAt)}
+                          </span>
+                          {t.adminUnreadCount > 0 ? (
+                            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#2457D6] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                              {t.adminUnreadCount}
+                            </span>
+                          ) : (
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                t.status === 'resolved'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {t.status === 'resolved' ? 'Resolved' : 'Open'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {t.lastMessageText && (
+                        <p className="mt-1.5 text-xs text-slate-600 truncate">
+                          {t.lastSenderRole === 'admin' ? 'You: ' : ''}
+                          {t.lastMessageText}
+                        </p>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Selected Support Conversation */}
+          <div
+            className={`lg:col-span-8 space-y-2 ${
+              mobileShowSupportThread ? 'block' : 'hidden lg:block'
+            }`}
+          >
+            {selectedSupportThread ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMobileShowSupportThread(false)}
+                  className="lg:hidden min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#172C35] inline-flex items-center gap-1.5"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Back to Support Inbox
+                </button>
+                <SupportChatPanel
+                  threadId={selectedSupportThread.id}
+                  thread={selectedSupportThread}
+                  viewerRole="admin"
+                />
+              </>
+            ) : (
+              <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-[#F5F7FA] text-[#2457D6] mx-auto flex items-center justify-center">
+                  <Headphones className="w-6 h-6" />
+                </div>
+                <h3 className="text-sm font-bold text-[#172C35]">Select a support conversation</h3>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                  When buyers or vendors message YardPlug Admin from Contact Support, their chats appear here in real time.
+                </p>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

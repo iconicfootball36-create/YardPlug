@@ -230,6 +230,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <Link to="/sell" className="hover:text-[#2457D6]">Become a vendor</Link>
             <Link to="/orders" className="hover:text-[#2457D6]">Orders</Link>
             <Link to="/bookings" className="hover:text-[#2457D6]">Bookings</Link>
+            <Link to="/profile?section=help" className="hover:text-[#2457D6]">Contact Support</Link>
             <Link to="/admin" className="hover:text-[#2457D6]">Admin Console</Link>
           </div>
         </div>

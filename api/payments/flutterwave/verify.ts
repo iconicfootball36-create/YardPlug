@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 interface ApiReq {
   method?: string;
   query?: Record<string, string | string[] | undefined>;
@@ -18,7 +21,78 @@ const PROMOTION_PLANS_SERVER: Record<
   promo_14d: { id: 'promo_14d', name: 'Campus Push', feeNgn: 2000, feeKobo: 200000, durationDays: 14 },
   promo_30d: { id: 'promo_30d', name: 'Monthly Showcase', feeNgn: 4000, feeKobo: 400000, durationDays: 30 },
 };
+const LISTING_PACKAGES_SERVER: Record<
+  string,
+  { id: string; name: string; feeNgn: number; feeKobo: number; listingLimit: number; durationDays: number }
+> = {
+  pkg_starter_15: { id: 'pkg_starter_15', name: 'Starter Pack', feeNgn: 500, feeKobo: 50000, listingLimit: 10, durationDays: 7 },
+  pkg_growth_40: { id: 'pkg_growth_40', name: 'Growth Store', feeNgn: 1000, feeKobo: 100000, listingLimit: 20, durationDays: 15 },
+  pkg_pro_150: { id: 'pkg_pro_150', name: 'Pro Store', feeNgn: 2500, feeKobo: 250000, listingLimit: 35, durationDays: 20 },
+};
 const FLW_API_BASE = 'https://api.flutterwave.com/v3';
+
+function getFirebaseConfigForLookup(): { projectId: string; databaseId: string } | null {
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string; firestoreDatabaseId?: string };
+    if (
+      parsed.projectId &&
+      /^[a-z0-9-]+$/.test(parsed.projectId) &&
+      parsed.firestoreDatabaseId &&
+      /^[a-zA-Z0-9_-]+$/.test(parsed.firestoreDatabaseId)
+    ) {
+      return { projectId: parsed.projectId, databaseId: parsed.firestoreDatabaseId };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+async function resolveListingPackageFromServer(
+  packageId: string
+): Promise<{ id: string; name: string; feeNgn: number; feeKobo: number; listingLimit: number; durationDays: number } | null> {
+  const cleanId = packageId.trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cleanId)) return null;
+
+  const fbCfg = getFirebaseConfigForLookup();
+  if (fbCfg) {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${fbCfg.projectId}/databases/${fbCfg.databaseId}/documents/listingPackages/${encodeURIComponent(cleanId)}`;
+      const resp = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+      if (resp.ok) {
+        const docJson = (await resp.json().catch(() => null)) as {
+          fields?: Record<string, { stringValue?: string; integerValue?: string; doubleValue?: number; booleanValue?: boolean }>;
+        } | null;
+        const fields = docJson?.fields;
+        if (fields) {
+          const isAvailable = fields.isAvailable?.booleanValue !== false;
+          const priceKobo = Number(fields.priceKobo?.integerValue ?? fields.priceKobo?.doubleValue ?? 0);
+          const listingLimit = Math.trunc(Number(fields.listingLimit?.integerValue ?? fields.listingLimit?.doubleValue ?? 0));
+          const durationDays = Math.trunc(Number(fields.durationDays?.integerValue ?? fields.durationDays?.doubleValue ?? 30));
+          const name = String(fields.name?.stringValue || cleanId).trim().slice(0, 100);
+          if (isAvailable && priceKobo >= 10000 && listingLimit >= 6 && listingLimit <= 10000 && durationDays >= 1 && durationDays <= 365) {
+            return {
+              id: cleanId,
+              name,
+              feeKobo: Math.round(priceKobo),
+              feeNgn: Math.round(priceKobo / 100),
+              listingLimit,
+              durationDays,
+            };
+          }
+          if (!isAvailable) {
+            return null;
+          }
+        }
+      }
+    } catch {
+      // fallback to built-in catalog
+    }
+  }
+
+  return LISTING_PACKAGES_SERVER[cleanId] ?? null;
+}
 
 function getSecretKey(): string {
   const raw = (process.env.FLUTTERWAVE_SECRET_KEY || '')
@@ -67,6 +141,7 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
   const storeId = getQueryParam(req, 'store_id');
   const requestedPurpose = getQueryParam(req, 'purpose');
   const requestedPlanId = getQueryParam(req, 'plan_id');
+  const requestedPackageId = getQueryParam(req, 'package_id');
   const requestedProductId = getQueryParam(req, 'product_id');
 
   if (!transactionId && !txRef) {
@@ -110,6 +185,9 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
           storeId?: string;
           purpose?: string;
           planId?: string;
+          packageId?: string;
+          packageName?: string;
+          listingLimit?: string | number;
           productId?: string;
           durationDays?: string | number;
         };
@@ -151,20 +229,36 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
     const returnedTxRef = String(tx.tx_ref || '');
     const txPurpose =
       tx.meta?.purpose ||
-      (returnedTxRef.startsWith('YP-PR-') ? 'product_promotion' : 'blue_tick_verification');
+      (returnedTxRef.startsWith('YP-PR-')
+        ? 'product_promotion'
+        : returnedTxRef.startsWith('YP-LP-')
+          ? 'listing_package'
+          : 'blue_tick_verification');
     const resolvedPurpose = requestedPurpose || txPurpose;
     const isPromoTx = resolvedPurpose === 'product_promotion';
+    const isListingPkgTx = resolvedPurpose === 'listing_package';
     const metaPlanId = tx.meta?.planId ? String(tx.meta.planId) : '';
     const activePlanId = requestedPlanId || metaPlanId;
     const resolvedPlan = activePlanId ? PROMOTION_PLANS_SERVER[activePlanId] : undefined;
-    const requiredAmountNgn = isPromoTx ? resolvedPlan?.feeNgn ?? 500 : BLUE_TICK_FEE_NGN;
+    const metaPackageId = tx.meta?.packageId ? String(tx.meta.packageId) : '';
+    const activePackageId = requestedPackageId || metaPackageId;
+    const resolvedListingPkg = isListingPkgTx && activePackageId
+      ? await resolveListingPackageFromServer(activePackageId)
+      : null;
+    const requiredAmountNgn = isPromoTx
+      ? resolvedPlan?.feeNgn ?? 500
+      : isListingPkgTx
+        ? resolvedListingPkg?.feeNgn ?? 500
+        : BLUE_TICK_FEE_NGN;
 
     const refMatches = !txRef || returnedTxRef === txRef;
     const storeMatches = !storeId || !tx.meta?.storeId || String(tx.meta.storeId) === storeId;
     const purposeMatches = !requestedPurpose || txPurpose === requestedPurpose;
     const planMatches = !requestedPlanId || !metaPlanId || metaPlanId === requestedPlanId;
+    const packageMatches = !requestedPackageId || !metaPackageId || metaPackageId === requestedPackageId;
     const productMatches =
       !requestedProductId || !tx.meta?.productId || String(tx.meta.productId) === requestedProductId;
+    const listingPkgValid = !isListingPkgTx || Boolean(resolvedListingPkg);
     const amountValid = currency === 'NGN' && amountNgn >= requiredAmountNgn;
     const verified =
       txStatus === 'successful' &&
@@ -172,7 +266,9 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
       storeMatches &&
       purposeMatches &&
       planMatches &&
+      packageMatches &&
       productMatches &&
+      listingPkgValid &&
       amountValid;
 
     let message = 'Payment verified with Flutterwave.';
@@ -183,6 +279,8 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
         message = 'This transaction was created for a different payment type.';
       } else if (!planMatches) {
         message = 'This transaction was paid for a different promotion plan.';
+      } else if (!packageMatches || !listingPkgValid) {
+        message = 'This transaction does not match an available listing package.';
       } else if (!productMatches) {
         message = 'This transaction belongs to a different product listing.';
       } else if (!amountValid) {
@@ -200,9 +298,14 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
       status: txStatus || 'unknown',
       purpose: txPurpose,
       planId: metaPlanId || resolvedPlan?.id,
+      packageId: metaPackageId || resolvedListingPkg?.id,
+      packageName: resolvedListingPkg?.name ?? (tx.meta?.packageName ? String(tx.meta.packageName) : undefined),
+      listingLimit: resolvedListingPkg?.listingLimit ?? (tx.meta?.listingLimit ? Number(tx.meta.listingLimit) : undefined),
       productId: tx.meta?.productId ? String(tx.meta.productId) : undefined,
       durationDays:
-        resolvedPlan?.durationDays ?? (tx.meta?.durationDays ? Number(tx.meta.durationDays) : undefined),
+        resolvedListingPkg?.durationDays ??
+        resolvedPlan?.durationDays ??
+        (tx.meta?.durationDays ? Number(tx.meta.durationDays) : undefined),
       reference: returnedTxRef,
       flwRef: tx.flw_ref ? String(tx.flw_ref) : undefined,
       transactionId: tx.id !== undefined ? String(tx.id) : undefined,

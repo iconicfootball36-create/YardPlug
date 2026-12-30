@@ -1502,4 +1502,59 @@ export const flutterwaveWebhookV4 = onRequest(
   }
 );
 
+// ---- 10. Support Chat (User <-> Admin) Trigger ----
+export const onSupportMessageCreated = onDocumentCreated(
+  { document: 'supportThreads/{threadId}/messages/{messageId}', database: FIRESTORE_DATABASE_ID },
+  async (event) => {
+    const msg = event.data?.data();
+    if (!msg) return;
+    const { threadId, messageId } = event.params;
+
+    const threadSnap = await db.collection('supportThreads').doc(threadId).get();
+    if (!threadSnap.exists) return;
+    const thread = threadSnap.data()!;
+
+    if (msg.senderRole === 'admin') {
+      if (!thread.userUid) return;
+      await createIdempotentNotification({
+        userId: String(thread.userUid),
+        type: 'support_admin_reply',
+        category: 'messages',
+        title: 'YardPlug Support replied',
+        body: String(msg.text || '').slice(0, 140),
+        actionUrl: '/profile?section=help',
+        sourceEventId: `support_${threadId}_${messageId}`,
+        bypassQuietHours: true,
+      });
+      return;
+    }
+
+    // User sent a support message -> notify all registered admins + default admin email user
+    const adminUids = new Set<string>();
+    const [adminsSnap, defaultAdminSnap] = await Promise.all([
+      db.collection('admins').limit(20).get(),
+      db.collection('users').where('email', '==', 'iconicfootball36@gmail.com').limit(5).get(),
+    ]);
+    adminsSnap.docs.forEach((d) => adminUids.add(d.id));
+    defaultAdminSnap.docs.forEach((d) => adminUids.add(d.id));
+    adminUids.delete(String(msg.senderUid || ''));
+
+    await Promise.all(
+      Array.from(adminUids).map((adminUid) =>
+        createIdempotentNotification({
+          userId: adminUid,
+          type: 'support_user_message',
+          category: 'messages',
+          title: `Support message from ${thread.userName || msg.senderName || 'User'}`,
+          body: String(msg.text || '').slice(0, 140),
+          actionUrl: '/admin?tab=support',
+          sourceEventId: `support_${threadId}_${messageId}_${adminUid}`,
+          bypassQuietHours: true,
+        })
+      )
+    );
+  }
+);
+
+
 

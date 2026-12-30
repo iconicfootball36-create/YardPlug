@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Bell,
   CalendarClock,
   ChevronRight,
+  Headphones,
   Heart,
   HelpCircle,
   LogOut,
@@ -19,13 +20,18 @@ import { AuthCheckingState } from '../../components/AuthCheckingState';
 import { ProductCard } from '../../components/ProductCard';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { ServiceCard } from '../../components/ServiceCard';
+import { SupportChatPanel } from '../../components/SupportChatPanel';
 import { VerifiedBlueTick } from '../../components/VerificationBadge';
 import { NIGERIA_LOCATIONS } from '../../utils/format';
 import { NotificationSettingsSection } from '../notifications/NotificationSettingsSection';
 
+type ProfileSection = 'menu' | 'edit' | 'favorites' | 'notifications' | 'help';
+const VALID_SECTIONS: ProfileSection[] = ['menu', 'edit', 'favorites', 'notifications', 'help'];
+
 export const ProfilePage: React.FC = () => {
   const {
     authReady,
+    firebaseUser,
     profile,
     myStore,
     stores,
@@ -40,13 +46,41 @@ export const ProfilePage: React.FC = () => {
     logout,
     unreadCount,
     unreadMessagesCount,
+    mySupportThread,
+    userSupportUnreadCount,
   } = useMarketplace();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [section, setSection] = useState<'menu' | 'edit' | 'favorites' | 'notifications' | 'help'>('menu');
+  const initialSectionParam = searchParams.get('section') as ProfileSection | null;
+  const [section, setSection] = useState<ProfileSection>(
+    initialSectionParam && VALID_SECTIONS.includes(initialSectionParam) ? initialSectionParam : 'menu'
+  );
   const [name, setName] = useState(profile?.displayName || '');
   const [phone, setPhone] = useState(profile?.phone || '');
   const [loc, setLoc] = useState(profile?.location || 'Oye-Ekiti');
+
+  useEffect(() => {
+    const param = searchParams.get('section') as ProfileSection | null;
+    if (param && VALID_SECTIONS.includes(param) && param !== section) {
+      setSection(param);
+    }
+  }, [searchParams, section]);
+
+  const selectSection = (next: ProfileSection) => {
+    setSection(next);
+    if (next === 'menu') {
+      if (searchParams.has('section')) {
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('section');
+        setSearchParams(nextParams, { replace: true });
+      }
+    } else {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set('section', next);
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
 
   if (!authReady) {
     return <AuthCheckingState />;
@@ -132,7 +166,7 @@ export const ProfilePage: React.FC = () => {
               setName(profile.displayName);
               setPhone(profile.phone || '');
               setLoc(profile.location || 'Oye-Ekiti');
-              setSection('edit');
+              selectSection('edit');
             }}
             className="min-h-[40px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-[#172C35] hover:bg-slate-50"
           >
@@ -148,19 +182,24 @@ export const ProfilePage: React.FC = () => {
           { key: 'notifications', label: 'Alerts' },
           { key: 'favorites', label: `Favourites (${favProducts.length + favServices.length})` },
           { key: 'edit', label: 'Settings' },
-          { key: 'help', label: 'Help & Support' },
+          { key: 'help', label: 'Help & Support', badge: userSupportUnreadCount },
         ].map((item) => (
           <button
             key={item.key}
             type="button"
-            onClick={() => setSection(item.key as typeof section)}
-            className={`min-h-[38px] px-4 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 border ${
+            onClick={() => selectSection(item.key as ProfileSection)}
+            className={`min-h-[38px] px-4 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 border inline-flex items-center gap-2 ${
               section === item.key
                 ? 'bg-[#172C35] text-white border-[#172C35]'
                 : 'bg-white text-slate-600 border-slate-200'
             }`}
           >
-            {item.label}
+            <span>{item.label}</span>
+            {typeof item.badge === 'number' && item.badge > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#B8E34A] text-[#172C35] text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                {item.badge}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -211,7 +250,7 @@ export const ProfilePage: React.FC = () => {
           </Link>
           <button
             type="button"
-            onClick={() => setSection('favorites')}
+            onClick={() => selectSection('favorites')}
             className="w-full min-h-[58px] px-5 flex items-center justify-between hover:bg-slate-50 text-left"
           >
             <span className="inline-flex items-center gap-3 text-sm font-semibold text-[#172C35]">
@@ -238,7 +277,7 @@ export const ProfilePage: React.FC = () => {
           )}
           <button
             type="button"
-            onClick={() => setSection('edit')}
+            onClick={() => selectSection('edit')}
             className="w-full min-h-[58px] px-5 flex items-center justify-between hover:bg-slate-50 text-left"
           >
             <span className="inline-flex items-center gap-3 text-sm font-semibold text-[#172C35]">
@@ -249,14 +288,21 @@ export const ProfilePage: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setSection('help')}
+            onClick={() => selectSection('help')}
             className="w-full min-h-[58px] px-5 flex items-center justify-between hover:bg-slate-50 text-left"
           >
             <span className="inline-flex items-center gap-3 text-sm font-semibold text-[#172C35]">
-              <HelpCircle className="w-5 h-5 text-slate-500" />
-              Help &amp; support
+              <HelpCircle className="w-5 h-5 text-[#2457D6]" />
+              Contact Support &amp; Chat Admin
             </span>
-            <ChevronRight className="w-4 h-4 text-slate-400" />
+            <span className="inline-flex items-center gap-2">
+              {userSupportUnreadCount > 0 && (
+                <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#B8E34A] text-[#172C35] text-[11px] font-bold inline-flex items-center justify-center tabular-nums">
+                  {userSupportUnreadCount}
+                </span>
+              )}
+              <ChevronRight className="w-4 h-4 text-slate-400" />
+            </span>
           </button>
           <button
             type="button"
@@ -320,7 +366,7 @@ export const ProfilePage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setSection('menu')}
+              onClick={() => selectSection('menu')}
               className="min-h-[44px] px-5 rounded-xl border border-slate-200 text-sm font-semibold text-[#172C35]"
             >
               Cancel
@@ -378,20 +424,30 @@ export const ProfilePage: React.FC = () => {
       )}
 
       {section === 'help' && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3 text-sm text-slate-600 leading-relaxed">
-          <h2 className="text-base font-bold text-[#172C35]">YardPlug Support</h2>
-          <p>
-            Need help with an order, booking, or vendor verification around Oye-Ekiti? Contact CoreStack Digital support at{' '}
-            <strong className="text-[#172C35]">support@yardplug.ng</strong>.
-          </p>
-          <p>
-            You can sign in to YardPlug using Google or Email/Password. All accounts sync securely with Firestore.
-          </p>
-          <div className="pt-2">
+        <div className="space-y-4">
+          <SupportChatPanel
+            threadId={`sup_${firebaseUser && !isDemoMode ? firebaseUser.uid : profile.uid}`}
+            thread={mySupportThread}
+            viewerRole="user"
+            emptyHeadline="Chat with YardPlug Admin"
+            emptyDescription="Ask about orders, store approvals, Blue Tick verification, Flutterwave payments, or YardPlug Promote."
+          />
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm text-slate-600">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Headphones className="w-4 h-4 text-[#2457D6]" />
+                <h2 className="text-sm font-bold text-[#172C35]">YardPlug Support Email &amp; Guide</h2>
+              </div>
+              <p className="text-xs leading-relaxed">
+                Prefer email? Reach CoreStack Digital support at{' '}
+                <strong className="text-[#172C35]">support@yardplug.ng</strong>.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => window.dispatchEvent(new Event('yardplug:replay-onboarding'))}
-              className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-[#172C35] hover:bg-slate-50 transition-colors"
+              className="min-h-[40px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-[#172C35] hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
             >
               Replay welcome tour
             </button>
