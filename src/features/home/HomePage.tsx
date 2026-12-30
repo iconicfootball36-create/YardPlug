@@ -393,13 +393,21 @@ export const HomePage: React.FC = () => {
             List products, manage inventory, accept service bookings, and track orders from your phone — one account for buying and selling.
           </p>
         </div>
-        <Link
-          to="/sell"
-          className="min-h-[48px] px-6 rounded-xl bg-[#B8E34A] text-[#172C35] text-sm font-bold inline-flex items-center justify-center gap-2 hover:brightness-95 transition shrink-0 whitespace-nowrap"
-        >
-          Start selling
-          <ArrowRight className="w-4 h-4" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <Link
+            to="/why-sell"
+            className="min-h-[48px] px-5 rounded-xl border border-white/25 text-white text-sm font-semibold inline-flex items-center justify-center hover:bg-white/10 transition whitespace-nowrap"
+          >
+            Why sell on YardPlug
+          </Link>
+          <Link
+            to="/sell"
+            className="min-h-[48px] px-6 rounded-xl bg-[#B8E34A] text-[#172C35] text-sm font-bold inline-flex items-center justify-center gap-2 hover:brightness-95 transition whitespace-nowrap"
+          >
+            Start selling
+            <ArrowRight className="w-4 h-4" />
+          </Link>
+        </div>
       </section>
     </div>
   );

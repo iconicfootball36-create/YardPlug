@@ -56,6 +56,7 @@ import { BusinessHoursPicker } from '../../components/BusinessHoursPicker';
 import { ListingVisual } from '../../components/ListingVisual';
 import { DualPresenceBar } from '../../components/PresenceBadge';
 import { VerificationBadge, VerifiedBlueTick } from '../../components/VerificationBadge';
+import { WhySellShowcase } from './WhySellShowcase';
 import {
   FREE_LISTING_ALLOWANCE,
   getEffectiveListingAllowance,
@@ -167,6 +168,7 @@ export const SellPage: React.FC = () => {
     return 'overview';
   });
   const [editingApplication, setEditingApplication] = useState(false);
+  const [showVendorIntro, setShowVendorIntro] = useState(() => searchParams.get('apply') !== '1');
   const [step, setStep] = useState<number>(1);
   const [submitting, setSubmitting] = useState(false);
   const [resendingEmail, setResendingEmail] = useState(false);
@@ -851,27 +853,14 @@ export const SellPage: React.FC = () => {
     return <AuthCheckingState />;
   }
 
-  // 1. Unauthenticated view
+  // 1. Unauthenticated view — show Why Sell on YardPlug showcase with sign-in CTA
   if (!profile) {
     return (
-      <div className="max-w-lg mx-auto px-4 pt-12">
-        <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-[#2457D6]/10 text-[#2457D6] mx-auto flex items-center justify-center">
-            <Store className="w-7 h-7" />
-          </div>
-          <h1 className="text-2xl font-extrabold text-[#172C35]">Sell on YardPlug</h1>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            Sign in with Google or email to apply for a verified vendor store, list products, and manage service bookings.
-          </p>
-          <button
-            type="button"
-            onClick={() => navigate('/auth')}
-            className="w-full min-h-[48px] rounded-xl bg-[#2457D6] text-white text-sm font-bold hover:bg-[#1B46B3]"
-          >
-            Sign in to continue
-          </button>
-        </div>
-      </div>
+      <WhySellShowcase
+        onBack={() => navigate(-1)}
+        onStartSelling={() => navigate('/auth?redirect=/sell?apply=1')}
+        ctaLabel="Sign in to Start Selling"
+      />
     );
   }
 
@@ -1170,6 +1159,19 @@ export const SellPage: React.FC = () => {
 
   // 5. Multi-step Vendor Onboarding Wizard (none, draft, or editing resubmission)
   if (effectiveStatus !== 'approved' || editingApplication) {
+    if (!myApplication && !editingApplication && showVendorIntro) {
+      return (
+        <WhySellShowcase
+          onBack={() => navigate(-1)}
+          onStartSelling={() => {
+            setShowVendorIntro(false);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          ctaLabel="Start Selling"
+        />
+      );
+    }
+
     const progressPercent = Math.round((step / WIZARD_STEPS.length) * 100);
     const isResubmitting =
       myApplication && ['more_info_required', 'rejected'].includes(myApplication.status);
@@ -1178,9 +1180,20 @@ export const SellPage: React.FC = () => {
       <div className="max-w-2xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 pb-12 space-y-5">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
-            <p className="text-xs font-semibold text-[#2457D6]">
-              {isResubmitting ? 'Resubmit Verification' : 'Vendor Verification'}
-            </p>
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="text-xs font-semibold text-[#2457D6]">
+                {isResubmitting ? 'Resubmit Verification' : 'Vendor Verification'}
+              </p>
+              {!myApplication && !editingApplication && (
+                <button
+                  type="button"
+                  onClick={() => setShowVendorIntro(true)}
+                  className="text-xs font-semibold text-slate-500 hover:text-[#2457D6] underline underline-offset-2"
+                >
+                  Why sell on YardPlug?
+                </button>
+              )}
+            </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172C35] mt-0.5">
               {isResubmitting ? 'Update your application' : 'Open your YardPlug store'}
             </h1>
@@ -2550,6 +2563,21 @@ export const SellPage: React.FC = () => {
                   >
                     Edit settings
                   </button>
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-[#172C35]">Seller perks &amp; guide</p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Review everything included with your YardPlug store account.
+                    </p>
+                  </div>
+                  <Link
+                    to="/why-sell"
+                    className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white text-xs font-bold text-[#172C35] hover:bg-slate-50 inline-flex items-center whitespace-nowrap shrink-0"
+                  >
+                    View benefits
+                  </Link>
                 </div>
               </div>
             )}

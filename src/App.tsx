@@ -34,6 +34,9 @@ const SellPage = lazy(() => import('./features/vendors/SellPage').then((m) => ({
 const StoreProfilePage = lazy(() =>
   import('./features/vendors/StoreProfilePage').then((m) => ({ default: m.StoreProfilePage }))
 );
+const WhySellPage = lazy(() =>
+  import('./features/vendors/WhySellPage').then((m) => ({ default: m.WhySellPage }))
+);
 
 const RouteFallback: React.FC = () => (
   <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-8 pb-12">
@@ -110,6 +113,7 @@ const AppContent: React.FC = () => {
           <Route path="/messages/:conversationId" element={<MessagesPage />} />
           <Route path="/profile" element={<ProfilePage />} />
           <Route path="/sell" element={<SellPage />} />
+          <Route path="/why-sell" element={<WhySellPage />} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/auth" element={<AuthPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
